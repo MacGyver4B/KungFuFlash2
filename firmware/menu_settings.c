@@ -18,7 +18,7 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 
-static u8 settings_flags;
+static u16 settings_flags;
 
 static u8 settings_refresh(OPTIONS_ELEMENT *element, const char *text)
 {
@@ -28,7 +28,7 @@ static u8 settings_refresh(OPTIONS_ELEMENT *element, const char *text)
 
 static const char * setting_print(const char *setting, const char *value)
 {
-    sprint(scratch_buf, "%24s: %s", setting, value);
+    sprint(scratch_buf, "%25s: %s", setting, value);
     return scratch_buf;
 }
 
@@ -72,6 +72,46 @@ static u8 settings_expansion_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *eleme
     return settings_refresh(element, settings_expansion_text());
 }
 
+static const char * settings_autoload_reu_text(void)
+{
+    return setting_print("Autoload REU image",
+        settings_flags & CFG_FLAG_REU_AUTOLOAD ? "yes" : "no");
+}
+
+static u8 settings_autoload_reu_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (settings_flags & CFG_FLAG_REU_AUTOLOAD)
+    {
+        settings_flags &= ~CFG_FLAG_REU_AUTOLOAD;
+    }
+    else
+    {
+        settings_flags |= CFG_FLAG_REU_AUTOLOAD;
+    }
+
+    return settings_refresh(element, settings_autoload_reu_text());
+}
+
+static const char * settings_autostart_pxx_text(void)
+{
+    return setting_print("Autoboot programs",
+        settings_flags & CFG_FLAG_AUTOSTART_PRG ? "yes" : "no");
+}
+
+static u8 settings_autostart_pxx_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (settings_flags & CFG_FLAG_AUTOSTART_PRG)
+    {
+        settings_flags &= ~CFG_FLAG_AUTOSTART_PRG;
+    }
+    else
+    {
+        settings_flags |= CFG_FLAG_AUTOSTART_PRG;
+    }
+
+    return settings_refresh(element, settings_autostart_pxx_text());
+}
+
 static const char * settings_autostart_text(void)
 {
     return setting_print("Autostart disk image",
@@ -106,6 +146,26 @@ static u8 settings_device_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element,
     return settings_refresh(element, settings_device_text());
 }
 
+static const char * settings_pla_text(void)
+{
+    return setting_print("PLA for Kernal emulation",
+        settings_flags & CFG_FLAG_PLA ? "fast" : "original");
+}
+
+static u8 settings_pla_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (settings_flags & CFG_FLAG_PLA)
+    {
+        settings_flags &= ~CFG_FLAG_PLA;
+    }
+    else
+    {
+        settings_flags |= CFG_FLAG_PLA;
+    }
+
+    return settings_refresh(element, settings_pla_text());
+}
+
 static u8 settings_save(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 {
     cfg_file.flags = settings_flags;
@@ -122,10 +182,16 @@ static u8 handle_settings(void)
     settings_flags = cfg_file.flags;
 
     OPTIONS_STATE *options = options_init("Settings");
-    options_add_text_element(options, settings_basic_change, settings_basic_text());
+    options_add_empty(options);
+    options_add_text_block(options, "Loaded REU image:");
+    options_add_text_block(options, cfg_file.reu.file);
     options_add_text_element(options, settings_expansion_change, settings_expansion_text());
+    options_add_text_element(options, settings_autoload_reu_change, settings_autoload_reu_text());
+    options_add_text_element(options, settings_basic_change, settings_basic_text());
+    options_add_text_element(options, settings_autostart_pxx_change, settings_autostart_pxx_text());
     options_add_text_element(options, settings_autostart_change, settings_autostart_text());
     options_add_text_element(options, settings_device_change, settings_device_text());
+    options_add_text_element(options, settings_pla_change, settings_pla_text());
     options_add_text_element(options, settings_save, "Save");
     options_add_dir(options, "Cancel");
     return handle_options();

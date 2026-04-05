@@ -195,10 +195,8 @@ static u8 sd_parse_file_number(char *filename, u8 *extension)
     return number;
 }
 
-static bool sd_generate_new_filename(void)
+static bool sd_generate_new_filename(char *filename, char *file_extension)
 {
-    char *filename = cfg_file.file;
-
     u8 extension;
     u8 length = get_filename_length(filename, &extension);
     if (length <= extension)
@@ -214,7 +212,7 @@ static bool sd_generate_new_filename(void)
 
     if (length < (sizeof(cfg_file.file)-5))
     {
-        sprint(filename + extension, " (%u).crt", file_number);
+        sprint(filename + extension, " (%u).%s", file_number, file_extension);
         return true;
     }
 
@@ -234,7 +232,7 @@ static void sd_handle_save_updated_crt(u8 flags)
         bool file_exists = true;
         while (file_exists)
         {
-            if (!sd_generate_new_filename())
+            if (!sd_generate_new_filename(cfg_file.file, "crt"))
             {
                 if (!load_cfg())
                 {
@@ -264,6 +262,45 @@ static void sd_handle_save_updated_crt(u8 flags)
     restart_to_menu();
 }
 
+static void sd_handle_save_updated_reu(u8 flags)
+{
+    if (!(flags & SELECT_FLAG_CANCEL))
+    {
+        sd_send_prg_message("Saving REU image.");
+    
+        if (!(flags & SELECT_FLAG_OVERWRITE))
+        {
+            bool file_exists = true;
+            while (file_exists)
+            {
+                if (!sd_generate_new_filename(cfg_file.reu.file, "reu"))
+                {
+                    if (!load_cfg())
+                    {
+                        restart_to_menu();
+                    }
+                    sd_send_warning_restart("Failed to generate new filename for",
+                                            cfg_file.reu.file);
+                }
+
+                FILINFO file_info;
+                file_exists = file_stat(cfg_file.reu.file, &file_info);
+            }
+        }
+
+        FIL file;
+        if (!file_open(&file, cfg_file.reu.file, FA_WRITE|FA_CREATE_ALWAYS) ||
+            !reu_write_file(&file))
+        {
+            sd_send_warning_restart("Failed to write REU image", cfg_file.reu.file);
+        }
+        file_close(&file);
+    }
+    crt_buf_header.updated = false;    
+    save_cfg();
+    restart_to_menu();
+}
+
 static bool sd_crt_updated(SD_STATE *state)
 {
     if (cfg_file.boot_type != CFG_CRT ||
@@ -279,11 +316,34 @@ static bool sd_crt_updated(SD_STATE *state)
     return true;
 }
 
+static bool sd_reu_updated(SD_STATE *state)
+{
+    if ((cfg_file.flags & CFG_FLAG_REU_DISABLED) ||
+        cfg_file.boot_type == CFG_CRT ||
+        !crt_buf_header.updated)
+    {
+        return false;
+    }
+    crt_buf_header.updated = false;     // Don't ask to save file again
+    FILINFO file_info;
+    if (!chdir_reu() || !file_stat(cfg_file.reu.file, &file_info))
+    {
+        strcpy(cfg_file.reu.file, "kff.reu\0");
+        strcpy(cfg_file.reu.path, "/\0");
+        dir_change("/");
+    }
+    return true;
+}
+
 static u8 sd_handle_dir(SD_STATE *state)
 {
     if (sd_crt_updated(state))
     {
         return handle_unsaved_crt(cfg_file.file, sd_handle_save_updated_crt);
+    }
+    if (sd_reu_updated(state))
+    {
+        return handle_unsaved_reu(cfg_file.reu.file, sd_handle_save_updated_reu);
     }
 
     sd_dir_open(state);
@@ -597,6 +657,7 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             cfg_file.crt.hw_rev = 0;
             cfg_file.crt.flags = CRT_FLAG_VIC | CRT_FLAG_ROM;
             cfg_file.boot_type = CFG_CRT;
+            
             return CMD_WAIT_SYNC;
         }
         break;
@@ -641,6 +702,7 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             cfg_file.crt.game = header.game;
             cfg_file.crt.flags = crt_flags;
             cfg_file.boot_type = CFG_CRT;
+            
             return CMD_WAIT_SYNC;
         }
         break;
@@ -689,6 +751,27 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
         }
         break;
 
+        case FILE_REU:
+        {
+            if (cfg_file.flags & CFG_FLAG_REU_DISABLED)
+            {
+                sd_send_warning_restart("REU is disabled","");
+            }
+            FIL file;
+            sd_file_open(&file, file_name);
+            sd_send_prg_message("Loading REU image.");
+            reu_load_file(&file);
+            
+            memcpy(cfg_file.reu.path, cfg_file.path, sizeof(cfg_file.reu.path));
+            strcpy(cfg_file.reu.file, file_name);
+            cfg_file.file[0] = 0;
+
+            save_cfg();
+            delay_ms(500);
+            restart_to_menu();
+        }
+        break;
+            
         case FILE_UPD:
         {
             FIL file;

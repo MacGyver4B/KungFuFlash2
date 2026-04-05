@@ -193,11 +193,23 @@ static u8 handle_unsupported_warning(const char *message, const char *file_name,
 static u8 handle_unsaved_crt(const char *file_name, void (*handle_save)(u8))
 {
     OPTIONS_STATE *options = build_options("Unsaved changes",
-                                           "How do you want to save the changes  to CRT?");
+                                           "How do you want to save the changes  to CRT file?");
     options_add_text_block(options, file_name);
     options_add_callback(options, handle_save, "Overwrite file", SELECT_FLAG_OVERWRITE);
     options_add_callback(options, handle_save, "New file", 0);
     options_add_dir(options, "Cancel");
+
+    return handle_options();
+}
+
+static u8 handle_unsaved_reu(const char *file_name, void (*handle_save)(u8))
+{
+    OPTIONS_STATE *options = build_options("Unsaved changes",
+                                           "How do you want to save the changes  to REU image?");
+    options_add_text_block(options, file_name);
+    options_add_callback(options, handle_save, "Overwrite file", SELECT_FLAG_OVERWRITE);
+    options_add_callback(options, handle_save, "New file", 0);
+    options_add_callback(options, handle_save, "Cancel", SELECT_FLAG_CANCEL);
 
     return handle_options();
 }
@@ -252,6 +264,9 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
         case FILE_T64:
         case FILE_TXT:
             select_text = "Open";
+            break;
+        case FILE_REU:
+            select_text = "Load";
             break;
 
         default:

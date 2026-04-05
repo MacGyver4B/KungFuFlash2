@@ -434,7 +434,6 @@ static bool auto_boot(void)
 {
     bool result = false;
 
-    load_cfg();
     if (menu_signature() || menu_button_pressed())
     {
         invalidate_menu_signature();
@@ -500,13 +499,13 @@ static inline bool reu_enabled(void)
     return (cfg_file.flags & CFG_FLAG_REU_DISABLED) == 0;
 }
 
-static u8 get_device_number(u8 flags)
+static u8 get_device_number(u16 flags)
 {
     u8 offset = flags & CFG_FLAG_DEVICE_D64_MSK;
     return (offset >> CFG_FLAG_DEVICE_D64_POS) + 8;
 }
 
-static void set_device_number(u8 *flags, u8 device)
+static void set_device_number(u16 *flags, u8 device)
 {
     u8 offset = ((device - 8) << CFG_FLAG_DEVICE_D64_POS) &
                 CFG_FLAG_DEVICE_D64_MSK;
@@ -1010,4 +1009,72 @@ static bool c64_set_mode(void)
     }
 
     return result;
+}
+
+static inline bool no_autostart_prg(void)
+{
+    return (((cfg_file.boot_type == CFG_PRG) || (cfg_file.boot_type == CFG_DISK)) &&
+            ((cfg_file.flags & CFG_FLAG_AUTOSTART_PRG) == 0));
+}
+
+static bool chdir_reu(void)
+{
+    return cfg_file.reu.path[0] && dir_change(cfg_file.reu.path);
+}
+
+static void reu_load_file(FIL *file)
+{
+    u16 len = file_read(file, crt_buf, sizeof(crt_buf));
+	if (len != sizeof(crt_buf))
+	{
+        wrn("Smaller than REU size");
+	}
+    file_close(file);
+    crt_buf_header.updated = false;
+}
+
+static inline void clear_reu_file(void)
+{
+    cfg_file.reu.file[0] = 0;
+}
+
+static void autoload_reu(void)
+{
+    load_cfg();
+
+    if ((cfg_file.flags & CFG_FLAG_REU_DISABLED) ||
+        cfg_file.boot_type == CFG_CRT || cfg_file.boot_type == CFG_USB ||
+        cfg_file.boot_type == CFG_KILL || cfg_file.boot_type == CFG_DIAG)
+    {
+        clear_reu_file();
+    }
+    else
+    {
+        FIL file;    
+        if (kff_por_reset())
+        {
+            crt_buf_header.updated = false;
+            if ((cfg_file.flags & CFG_FLAG_REU_AUTOLOAD) &&
+                chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
+            {
+                reu_load_file(&file);
+            }
+            else
+            {
+               clear_reu_file();
+            }
+        }
+        else if (!crt_buf_header.updated && (cfg_file.flags & CFG_FLAG_REU_AUTOLOAD)
+                && chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
+            {
+                reu_load_file(&file);
+            }
+    }
+    save_cfg();
+}
+
+static bool reu_write_file(FIL *file)
+{
+    u32 len = file_write(file, crt_buf, sizeof(crt_buf));
+    return len == sizeof(crt_buf);
 }

@@ -57,8 +57,10 @@ int main(void)
             delay_ms(1000);
         }
     }
+    
+    autoload_reu();
 
-    if (!auto_boot())
+    if (!auto_boot() || no_autostart_prg())
     {
         c64_disable();
         c64_launcher_enable();

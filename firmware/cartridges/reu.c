@@ -65,9 +65,9 @@ typedef struct
 
 #define REU         ((REU_REGISTERS *)REU_REG)
 #define REU_SHADOW  ((REU_REGISTERS *)REU_REG_SHADOW)
+#define REU_IS_UPDATED  crt_buf_header.updated = true
 
 void reu_handler(void);
-
 void reu_read_dma_handler(void);
 void reu_write_dma_handler(void);
 void reu_swap_dma_handler(void);
@@ -203,6 +203,7 @@ FORCE_INLINE void reu_read_dma_bus_handler(void)
 
         C64_DMA_DATA_READ();
         *reu_ptr = data;
+        REU_IS_UPDATED;  // REU image has been modified
         return;
     }
 
@@ -222,6 +223,7 @@ FORCE_INLINE void reu_read_dma_bus_handler(void)
 
     C64_DMA_DATA_READ();
     *reu_ptr = data;
+    REU_IS_UPDATED;  // REU image has been modified
 
     C64_HANDLER_ENABLE();
     C64_INSTALL_HANDLER(REU->c64_handler);  // Restore old C64 bus handler
@@ -284,6 +286,7 @@ FORCE_INLINE void reu_swap_dma_bus_handler(void)
 
     C64_DMA_DATA_READ();
     *reu_ptr = data;
+    REU_IS_UPDATED;  // REU image has been modified
 
     C64_INSTALL_HANDLER(reu_swap2_dma_handler);
 }

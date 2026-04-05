@@ -44,6 +44,7 @@ static u32 freezer_state;
 #include "magic_desk.c"
 #include "super_snapshot_5.c"
 #include "comal80.c"
+#include "magic_formel.c"
 #include "ross.c"
 #include "easyflash.c"
 #include "easyflash_3.c"
@@ -54,6 +55,8 @@ static u32 freezer_state;
 #include "c128_normal.c"
 #include "reu.c"
 #include "kff.c"
+#include "destest_switch.c"
+#include "kernal.c"
 
 #define NTSC_OR_PAL_HANDLER(name)   \
     ntsc ? name##_ntsc_handler : name##_pal_handler
@@ -108,6 +111,18 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
         case CRT_COMAL_80:
             return comal80_handler;
 
+        case CRT_MAGIC_FORMEL:
+		    if (!ntsc) { return mf_pal_handler; } else { return NULL; }
+
+        case CRT_KERNAL:
+            if (!ntsc) {
+                if ((cfg_file.flags & CFG_FLAG_PLA) == 0) {
+                    return kernalo_pal_handler;
+                } else {
+                    return kernalf_pal_handler;
+                }
+            } else { return NULL; }
+
         case CRT_ROSS:
             return ross_handler;
 
@@ -135,6 +150,9 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 
         case CRT_C128_NORMAL_CARTRIDGE:
             return NTSC_OR_PAL_HANDLER(c128);
+
+        case CRT_DESTEST_SWITCH:
+            return NTSC_OR_PAL_HANDLER(dts);
     }
 
     return NULL;
@@ -183,6 +201,14 @@ static void crt_init(CFG_CRT_HEADER *crt_header)
             comal80_init();
             break;
 
+        case CRT_MAGIC_FORMEL:
+            mf_init();
+            break;
+
+        case CRT_KERNAL:
+            kernal_init();
+            break;
+
         case CRT_ROSS:
             ross_init();
             break;
@@ -202,6 +228,10 @@ static void crt_init(CFG_CRT_HEADER *crt_header)
 
         case CRT_RGCD:
             rgcd_init(crt_header);
+            break;
+
+        case CRT_DESTEST_SWITCH:
+            dts_init();
             break;
     }
 }

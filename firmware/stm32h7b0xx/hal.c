@@ -268,6 +268,10 @@ NO_RETURN restart_to_menu(void)
 /*****************************************************************************/
 static void configure_system(void)
 {
+//    uint32_t res = RCC->RSR;
+    // Clear all reset flags to prepare for the next reset
+//    RCC->RSR |= RCC_RSR_RMVF;
+    
     sys_init();
     sysclk_config();
     fpu_config();
@@ -283,4 +287,18 @@ static void configure_system(void)
     usb_config();
     usart_config();
     c64_interface_config();
+    
+//    return res;
 }
+
+/******************************************************************************
+* Detect Power-on-Reset
+******************************************************************************/
+static bool kff_por_reset(void)
+{
+    uint32_t res = RCC->RSR;
+    // Clear all reset flags to prepare for the next reset
+    RCC->RSR |= RCC_RSR_RMVF;
+    return (res & RCC_RSR_PORRSTF);
+}
+        

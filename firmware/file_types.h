@@ -102,6 +102,9 @@ typedef enum
     CRT_PARTNER_64,
 
     // KFF specific extensions
+    CRT_DESTEST_SWITCH = 0x6000,
+    CRT_KERNAL = 0x7000,
+    
     CRT_C128_CARTRIDGE = 0x8000,
     CRT_C128_NORMAL_CARTRIDGE = CRT_C128_CARTRIDGE,
     CRT_C128_WARP_SPEED,
@@ -165,6 +168,7 @@ typedef enum
     FILE_T64_PRG,
     FILE_ROM,
     FILE_TXT,
+	FILE_REU,
 
     FILE_UPD        = 0xfe,
     FILE_UNKNOWN
@@ -172,13 +176,17 @@ typedef enum
 
 typedef enum
 {
-    CFG_FLAG_NO_PERSIST         = 0x01,
-    CFG_FLAG_REU_DISABLED       = 0x02,
+    CFG_FLAG_NO_PERSIST         = 0x0001,
+    CFG_FLAG_REU_DISABLED       = 0x0002,
+	CFG_FLAG_REU_AUTOLOAD       = 0x0004,
+	CFG_FLAG_AUTOSTART_PRG      = 0x0008,
 
-    CFG_FLAG_AUTOSTART_D64      = 0x10,
-    CFG_FLAG_DEVICE_NUM_D64_1   = 0x20,
-    CFG_FLAG_DEVICE_NUM_D64_2   = 0x40,
-    CFG_FLAG_DEVICE_NUM_D64_3   = 0x80
+    CFG_FLAG_AUTOSTART_D64      = 0x0010,
+    CFG_FLAG_DEVICE_NUM_D64_1   = 0x0020,
+    CFG_FLAG_DEVICE_NUM_D64_2   = 0x0040,
+    CFG_FLAG_DEVICE_NUM_D64_3   = 0x0080,
+	
+	CFG_FLAG_PLA                = 0x0100
 } CFG_FLAGS;
 
 #define CFG_FLAG_DEVICE_D64_POS 0x05
@@ -237,11 +245,24 @@ typedef struct
     u16 element;        // Used if file is a T64 or D64
 } CFG_IMG_HEADER;
 
+typedef enum
+{
+    CFG_TYPE_REU    = 0x00,
+    CFG_TYPE_KER
+} CFG_REU_TYPE;
+
+typedef struct
+{
+    u8 type;            // CFG_TYPE_REU or CFG_TYPE_KER
+    char path[256];     // REU image path
+    char file[128];     // REU image file name
+} CFG_REU_HEADER;
+
 typedef struct
 {
     u8 signature[5];    // CFG_SIGNATURE
     s8 phi2_offset;
-    u8 flags;           // CFG_FLAGS
+    u16 flags;          // CFG_FLAGS
     u32 reserved;       // Should be 0
     u8 boot_type;       // CFG_BOOT_TYPE
 
@@ -251,8 +272,9 @@ typedef struct
         CFG_IMG_HEADER img; // boot_type is CFG_PRG or CFG_DISK
     };
 
-    char path[750];
-    char file[256];
+    CFG_REU_HEADER reu; // REU or Kernal image status
+    char path[512];
+    char file[128];
 } CFG_FILE;
 #pragma pack(pop)
 
