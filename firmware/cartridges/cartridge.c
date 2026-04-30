@@ -112,16 +112,17 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
             return comal80_handler;
 
         case CRT_MAGIC_FORMEL:
-		    if (!ntsc) { return mf_pal_handler; } else { return NULL; }
+		    if (!ntsc) { return mf_pal_handler; }
+            else { return mf_ntsc_handler; }
 
         case CRT_KERNAL:
-            if (!ntsc) {
-                if ((cfg_file.flags & CFG_FLAG_PLA) == 0) {
-                    return kernalo_pal_handler;
-                } else {
-                    return kernalf_pal_handler;
-                }
-            } else { return NULL; }
+            if ((cfg_file.flags & CFG_FLAG_PLA) == 0) {
+                if (!ntsc) { return kernalo_pal_handler; }
+                else { return kernalo_ntsc_handler; }
+            } else {
+                if (!ntsc) { return kernalf_pal_handler; }
+                else { return kernalf_ntsc_handler; }
+            }
 
         case CRT_ROSS:
             return ross_handler;
