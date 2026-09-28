@@ -29,6 +29,16 @@ static u8 *crt_rom_ptr;
 static u32 special_button;
 static u32 freezer_state;
 
+// C64 bus timing
+static u32 phi2_hiram;
+static u32 phi2_adr_stable;
+static u32 phi2_cpu_start;
+static u32 phi2_write_delay;
+static u32 phi2_cpu_end;
+static u32 phi2_vic_start;
+static u32 phi2_vic_delay;
+static u32 phi2_vic_end;
+
 // Ordered by cartridge id
 #include "crt_normal.c"
 #include "action_replay_4x.c"
@@ -58,12 +68,10 @@ static u32 freezer_state;
 #include "destest_switch.c"
 #include "kernal.c"
 
-#define NTSC_OR_PAL_HANDLER(name)   \
-    ntsc ? name##_ntsc_handler : name##_pal_handler
+#define NTSC_OR_PAL_HANDLER(name)     name##_handler
 
 static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 {
-    bool ntsc = c64_is_ntsc();
     switch (cartridge_type)
     {
         case CRT_NORMAL_CARTRIDGE:
@@ -112,16 +120,13 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
             return comal80_handler;
 
         case CRT_MAGIC_FORMEL:
-		    if (!ntsc) { return mf_pal_handler; }
-            else { return mf_ntsc_handler; }
+		    return mf_handler;
 
         case CRT_KERNAL:
             if ((cfg_file.flags & CFG_FLAG_PLA) == 0) {
-                if (!ntsc) { return kernalo_pal_handler; }
-                else { return kernalo_ntsc_handler; }
+                return kernalo_handler;
             } else {
-                if (!ntsc) { return kernalf_pal_handler; }
-                else { return kernalf_ntsc_handler; }
+                return kernalf_handler;
             }
 
         case CRT_ROSS:
@@ -161,6 +166,28 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 
 static void crt_init(CFG_CRT_HEADER *crt_header)
 {
+    bool ntsc = c64_is_ntsc();
+    if (!ntsc) {
+        phi2_hiram = 138;                                           // for CRT_KERNAL
+        phi2_adr_stable = 152;                                      // for by CRT_MAGIC_FORMEL
+        phi2_cpu_start = PAL_PHI2_CPU_START;
+        phi2_write_delay = PAL_PHI2_WRITE_DELAY;
+        phi2_cpu_end = PAL_PHI2_CPU_END-1;
+        phi2_vic_start = PAL_PHI2_VIC_START;
+        phi2_vic_delay = PAL_PHI2_VIC_DELAY;
+        phi2_vic_end = PAL_PHI2_VIC_END;
+    }
+    else {
+        phi2_hiram = 133;                                             // for CRT_KERNAL
+        phi2_adr_stable = 146;                                        // for CRT_MAGIC_FORMEL
+        phi2_cpu_start = NTSC_PHI2_CPU_START;
+        phi2_write_delay = NTSC_PHI2_WRITE_DELAY;
+        phi2_cpu_end = NTSC_PHI2_CPU_END;
+        phi2_vic_start = NTSC_PHI2_VIC_START;
+        phi2_vic_delay = NTSC_PHI2_VIC_DELAY;
+        phi2_vic_end = NTSC_PHI2_VIC_END;
+    }
+
     switch (crt_header->type)
     {
         case CRT_ACTION_REPLAY:
