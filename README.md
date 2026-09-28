@@ -6,7 +6,7 @@ Kung Fu Flash 2 is the big brother of [Kung Fu Flash](https://codeberg.org/KimJo
 
 **Currently, this project is considered experimental** and provides the same features as Kung Fu Flash, with these notable exceptions:
 
-* CRT files are loaded into RAM, not flash, making large CRT files startup faster. However, changes to EasyFlash cartridges are lost if power is turned off, unless saved via the menu first
+* CRT files are loaded into RAM, not flash, making large CRT files startup faster. However, changes to EasyFlash cartridges, such as high scores or saved games, are lost if power is turned off, unless saved first by pressing the menu button
 * The cartridge detects if the C64/C128 is reset. This allows the use of an additional reset button on the C64 or the built-in reset button on the C128
 * REU emulation has been added
 
