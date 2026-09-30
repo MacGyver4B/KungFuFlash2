@@ -18,13 +18,15 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 
+#include "menu_sd_sort.h"
+
 typedef struct
 {
     bool in_root;
     bool dir_end;
 
-    DIR_t start_page;
-    DIR_t end_page;
+    SD_DIRECTORY start_page;
+    SD_DIRECTORY end_page;
     u16 page_no;
 
     bool ignore_crt_updated;
@@ -32,4 +34,5 @@ typedef struct
     char search[SEARCH_LENGTH+2];
 } SD_STATE;
 
-static SD_STATE sd_state;
+/* MHS: menu-only cursors use spare AHB SRAM, preserving the native stack. */
+__attribute__((section(".sram2.3"))) static SD_STATE sd_state;

@@ -1,10 +1,11 @@
 # KFF2 cartridge and manual MPE support
 
-This contribution supplies the implementation for three additions:
+This contribution supplies the implementation for four additions:
 
 1. Magic Desk 16 / CRT type 85, from 32 KiB through 2 MiB.
 2. Manual portable MGC1 and legacy KFP1 `.MPE` selection in the KFF2 browser.
 3. Experimental read-only EasyFlash / CRT type 32 at 2 MiB and 4 MiB.
+4. Alphabetical SD browsing with directories first and light-blue folder text.
 
 MPE is [Mean Hamster Power Engine](https://meanhamster.com/games/mpe-power-engine):
 packaged native game engines and applications for C64 cartridges. A portable file
@@ -20,8 +21,24 @@ September 29, 2026. Its updater SHA-256 is
 `11c298eb32e8b689db26c09de0818f85db93229837d29583787a4ce6457167b0`.
 That report does not identify a 2/4 MiB CRT scenario or a full game playthrough.
 This contribution has a separate manual startup policy and updater, version
-2.C02. Its combined build and software checks pass; that exact updater and
+2.C03. Its combined build and software checks pass; that exact updater and
 extended-CRT timing on physical hardware still need testing.
+
+## SD browser
+
+Sorting is read-only and uses full filenames for searches, paging and selection.
+The 128-entry batch cache begins 4 KiB into the shared buffer, preserving the
+launcher path/listing traffic that caused the blank listing in H23. Cursor state
+uses spare AHB SRAM so the native-module stack allowance stays unchanged.
+Folders remain blue when highlighted. The title and F1 Help move two columns
+left and have compile-time width guards.
+
+John confirmed the corresponding 2.H24 browser fixes work on his KFF2 on
+September 30, 2026. The production browser regression checks 517 visible entries,
+forward/back pages, searches, every selection, long names, shared transport,
+folder colors and SD failures. The compiled C03 launcher also passed screen
+and color-memory checks against the stock C64 KERNAL. H24 has optional desktop
+startup; C03 retains the manual policy below and has its own hardware test boundary.
 
 ## Cartridge behavior
 
@@ -86,17 +103,17 @@ npm run build
 
 The build compiles the original C64 launcher and firmware, enforces the 96 KiB
 firmware and 16 KiB launcher limits, and creates a 128 KiB updater under
-`.build/firmware/SD/`. The contribution build defaults to version `2.C02`;
+`.build/firmware/SD/`. The contribution build defaults to version `2.C03`;
 `KFF_VERSION` overrides it. It never flashes hardware or copies files to a card.
 
-Eight test suites execute production cartridge, MPE bus, storage, IEC, package-reader and
+Nine test suites execute production cartridge, MPE bus, storage, IEC, package-reader and
 startup functions with synthetic data/peripherals. They cover upper banks,
 repeated cache misses, controls and IO2, sparse banks, malformed files, failed SD
 recovery, CPU/ABI/title/CRC/bounds checks, old startup settings and one-shot desktop handoffs. These
 tests require no commercial originals or renderer source. Test and build
 reports remain under `.build/`.
 
-The current contribution builds to 85,348 firmware bytes, inside the original
+The current contribution builds to 86,028 firmware bytes, inside the original
 96 KiB limit, with the original 16 KiB launcher and 128 KiB updater. The portable
 test has 15 synthetic cases; the extended-CRT test uses complete 1/2/4 MiB and
 sparse 2/4 MiB fixtures. All five currently offered KFF2 packages (Doom, Larry 2,
@@ -104,8 +121,8 @@ Space Quest III, Loom and Monkey Island) also passed the contribution's producti
 reader through their full content. Those private package checks do not establish
 gameplay acceptance and their commercial data is not included.
 
-The 2.C02 updater SHA-256 is
-`e1e0ef6263e66dead50c9a82d8dabf0c73d2356a2ed7af8ec263fd71a6a247a1`.
+The 2.C03 updater SHA-256 is
+`6e1daada594e7de72ce386af20ec6361bb5da5b65e07b45520d8c0813f9615fb`.
 
 The contribution includes `r107sl/main` at
 `9c84d999f4e2f5b2c7688cbc37a127069f5401b0`. The separate

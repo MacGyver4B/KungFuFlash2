@@ -19,6 +19,8 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 
+#include "menu_sd_sort.c"
+
 static void sd_format_size(char *buffer, u32 size)
 {
     char units[] = "BKmg";
@@ -45,7 +47,7 @@ static void sd_format_size(char *buffer, u32 size)
 
 static void sd_format_element(char *buffer, FILINFO *info)
 {
-    *buffer++ = ' ';
+    *buffer++ = info->fattrib & AM_DIR ? DIRECTORY_ELEMENT : NORMAL_ELEMENT;
 
     // Element name
     const u8 filename_len = (ELEMENT_LENGTH-1)-5;
@@ -93,7 +95,7 @@ static u8 sd_send_page(SD_STATE *state, u8 selected_element)
         }
         else
         {
-            if (!dir_read(&state->end_page, &file_info))
+            if (!sd_directory_read(&state->end_page, &file_info))
             {
                 file_info.fname[0] = 0;
             }
@@ -105,7 +107,7 @@ static u8 sd_send_page(SD_STATE *state, u8 selected_element)
             else
             {
                 // End of dir
-                dir_close(&state->end_page);
+                sd_directory_close(&state->end_page);
                 state->dir_end = true;
 
                 if (send_not_found)
@@ -121,7 +123,8 @@ static u8 sd_send_page(SD_STATE *state, u8 selected_element)
         sd_format_element(scratch_buf, &file_info);
         if (element == selected_element)
         {
-            scratch_buf[0] = SELECTED_ELEMENT;
+            scratch_buf[0] = file_info.fattrib & AM_DIR ?
+                             SELECTED_DIRECTORY_ELEMENT : SELECTED_ELEMENT;
         }
 
         c64_send_data(scratch_buf, ELEMENT_LENGTH);
@@ -140,7 +143,7 @@ static void sd_dir_open(SD_STATE *state)
         state->search[search_len + 1] = 0;
     }
 
-    if (!dir_open(&state->start_page, state->search))
+    if (!sd_directory_open(&state->start_page, state->search))
     {
         fail_to_read_sd();
     }
@@ -301,7 +304,7 @@ static u8 sd_handle_dir(SD_STATE *state)
 
     if (cfg_file.file[0])
     {
-        DIR_t first_page = state->start_page;
+        SD_DIRECTORY first_page = state->start_page;
         while (true)
         {
             u8 element = 0;
@@ -312,7 +315,7 @@ static u8 sd_handle_dir(SD_STATE *state)
 
             for (; element<MAX_ELEMENTS_PAGE; element++)
             {
-                if (!dir_read(&state->end_page, &file_info))
+                if (!sd_directory_read(&state->end_page, &file_info))
                 {
                     file_info.fname[0] = 0;
                 }
@@ -413,7 +416,7 @@ static u8 sd_handle_dir_next_page(SD_STATE *state)
 {
     if (!state->dir_end)
     {
-        DIR_t start = state->end_page;
+        SD_DIRECTORY start = state->end_page;
         state->page_no++;
 
         if (sd_send_page(state, MAX_ELEMENTS_PAGE) > 0)
@@ -448,7 +451,7 @@ static u8 sd_handle_dir_prev_page(SD_STATE *state)
         while (elements_to_skip--)
         {
             FILINFO file_info;
-            if (!dir_read(&state->end_page, &file_info))
+            if (!sd_directory_read(&state->end_page, &file_info))
             {
                 file_info.fname[0] = 0;
             }
@@ -775,10 +778,10 @@ static u8 sd_handle_select(SD_STATE *state, u8 flags, u8 element)
     }
 
     FILINFO file_info;
-    DIR_t dir = state->start_page;
+    SD_DIRECTORY dir = state->start_page;
     for (u8 i=0; i<=element_no; i++)
     {
-        if (!dir_read(&dir, &file_info))
+        if (!sd_directory_read(&dir, &file_info))
         {
             fail_to_read_sd();
         }
@@ -789,7 +792,7 @@ static u8 sd_handle_select(SD_STATE *state, u8 flags, u8 element)
         }
     }
 
-    dir_close(&dir);
+    sd_directory_close(&dir);
 
     if (file_info.fname[0] == 0)
     {

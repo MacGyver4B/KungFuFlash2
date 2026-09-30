@@ -44,6 +44,7 @@
 #define DIRH (SCREENH-2)
 
 #define TEXTC COLOR_LIGHTGREEN
+#define DIRC COLOR_LIGHTBLUE  /* MHS: readable blue folders on black. */
 #define BACKC COLOR_PURPLE
 #define SEARCHC COLOR_GRAY2
 #define WARNC COLOR_YELLOW

@@ -36,6 +36,8 @@
 
 static void menu_loop(void)
 {
+    /* MHS: menu-only state lives in uninitialized AHB SRAM. */
+    memset(&sd_state, 0, sizeof(sd_state));
     menu = sd_menu_init();
     char *search = sd_state.search;
 

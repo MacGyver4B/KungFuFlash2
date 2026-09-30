@@ -32,6 +32,9 @@
 #define NORMAL_ELEMENT   0x20
 #define SELECTED_ELEMENT 0xa0
 #define TEXT_ELEMENT     0xe0
+/* MHS launcher: explicit folder types retain color when selected. */
+#define DIRECTORY_ELEMENT          0x21
+#define SELECTED_DIRECTORY_ELEMENT 0xa1
 
 #define FW_NAME_SIZE 20
 #define KFF_ID_VALUE 0x2a

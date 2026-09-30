@@ -22,10 +22,10 @@ for(const name of ['md16','storage','dma-bus','desktop-iec','manual-boot','packa
   run(compiler,['-O2','-static','-UNDEBUG','-Wno-int-to-pointer-cast','-Wno-pointer-to-int-cast','-I'+root,'-I'+out,'-Ifirmware/fatfs','-Ifirmware/stm32h7b0xx','mpe/tests/'+name+'-test.c','-o',exe]);
   const scope=run(exe,[]);reports.push({name,scope});console.log(scope);
 }
-for(const name of ['easyflash-extended','portable-mpe']){
+for(const name of ['easyflash-extended','portable-mpe','browser']){
   const result=spawnSync(process.execPath,['scripts/test-'+name+'.mjs'],{cwd:root,encoding:'utf8',windowsHide:true,maxBuffer:8e6});
   assert.equal(result.status,0,String(result.error??'')+result.stdout+result.stderr);
   console.log(result.stdout.trim());
-  reports.push({name,...JSON.parse(fs.readFileSync(path.join(out,name,'report.json'),'utf8'))});
+  reports.push({name,...JSON.parse(fs.readFileSync(path.join(out,name,name==='browser'?'browser-verification.json':'report.json'),'utf8'))});
 }
 fs.writeFileSync(path.join(out,'report.json'),JSON.stringify({passed:true,reports},null,2)+'\n');

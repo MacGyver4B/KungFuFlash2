@@ -91,8 +91,11 @@ static Directory *dir = NULL;
 const char programNameVer[FW_NAME_SIZE] = KUNG_FU_FLASH_VER;
 #pragma rodata-name (pop)
 
-static const char programBar[] = {"          " KUNG_FU_FLASH_VER "           "};
-static const char menuBar[] =    {"          " KUNG_FU_FLASH_VER "  <F1> Help"};
+/* MHS: leave the Help label inside the 40-column screen for H-series versions. */
+static const char programBar[] = {"        " KUNG_FU_FLASH_VER "           "};
+static const char menuBar[] =    {"        " KUNG_FU_FLASH_VER "  <F1> Help"};
+typedef char program_bar_fits_screen[sizeof(programBar) <= SCREENW + 1 ? 1 : -1];
+typedef char menu_bar_fits_screen[sizeof(menuBar) <= SCREENW + 1 ? 1 : -1];
 
 int main(void)
 {
@@ -971,15 +974,19 @@ static void printDirPage(void)
 static void printElement(uint8_t element_no)
 {
     char *element;
+    uint8_t type;
 
     element = dir->elements[element_no];
-    if (*element++ == TEXT_ELEMENT)
+    type = (uint8_t)*element++;
+    if (type == TEXT_ELEMENT)
     {
         textcolor(WARNC);
     }
     else
     {
-        textcolor(TEXTC);
+        /* MHS: color follows the row type, including cursor redraws. */
+        textcolor(type == DIRECTORY_ELEMENT ||
+                  type == SELECTED_DIRECTORY_ELEMENT ? DIRC : TEXTC);
     }
 
     if (element_no == dir->selected)

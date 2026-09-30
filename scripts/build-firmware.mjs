@@ -12,7 +12,7 @@ export function buildFirmware({out,version='2.P24'}){
  const cpu=['-mcpu=cortex-m7','-mthumb','-mfpu=fpv5-d16','-mfloat-abi=hard'];
  const write=(p,b)=>{fs.mkdirSync(path.dirname(p),{recursive:true});fs.writeFileSync(p,b);};
  function run(exe,args,cwd=root){const r=spawnSync(exe,args,{cwd,env:{...process.env,CC65_HOME:cc65,PATH:process.env.PATH},windowsHide:true,encoding:'utf8',maxBuffer:8e6});if(r.status!==0)throw Error(`${path.basename(exe)} failed\n${r.error??''}${r.stdout}${r.stderr}`);return r.stdout;}
-// Compile the unmodified KFF2 menu and PRG loader from their source.
+// Compile the maintained KFF2 menu and PRG loader from their source.
 const launch=path.join(root,'launcher'),lb=path.join(launch,'build');fs.mkdirSync(lb,{recursive:true});
 const cc=name=>path.join(cc65,'bin',name+(process.platform==='win32'?'.exe':'')),inc=path.join(root,'3rd_party/libef3usb/src');
 const objects=[];
