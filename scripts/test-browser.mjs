@@ -41,5 +41,5 @@ export function qualifyBrowser(out,source=root) {
 }
 if (process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
   const out=child(root,'.build/tests/browser');
-  const report=qualifyBrowser(out); 
+  const report=qualifyBrowser(out);
 }
