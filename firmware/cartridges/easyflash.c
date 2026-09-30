@@ -88,7 +88,11 @@ FORCE_INLINE void ef_write_handler(u32 control, u32 addr, u32 data)
             // $de00 EF active flash memory bank register
             case 0x00:
             {
-                crt_ptr = crt_banks[data & 0x3f];
+                // Altered: larger ROM images use the shared foreground cache.
+                if (easyflash_extended)
+                    magic_desk_16_select_bank(data & magic_desk_16_bank_mask);
+                else
+                    crt_ptr = crt_banks[data & 0x3f];
             }
             return;
 
@@ -107,6 +111,7 @@ FORCE_INLINE void ef_write_handler(u32 control, u32 addr, u32 data)
             {
                 u32 mode = ef_mode[((data >> 5) & 0x04) | (data & 0x02) |
                                    (((data >> 2) & 0x01) & ~data)];
+                if (easyflash_extended) magic_desk_16_resume_mode = mode;
                 C64_CRT_CONTROL(mode);
             }
             return;
@@ -123,36 +128,10 @@ FORCE_INLINE void ef_write_handler(u32 control, u32 addr, u32 data)
     }
 }
 
-static bool ef_extended;
-static u8 ef_bank_mask = 0x3f;
-void efx_pal_handler(void);
-void efx_ntsc_handler(void);
-
-FORCE_INLINE void efx_write_handler(u32 control, u32 addr, u32 data)
-{
-    if (!(control & C64_IO1) && (addr & 0xff) == 0)
-    {
-        banked_crt_select_bank(data & ef_bank_mask);
-        return;
-    }
-    if (!(control & C64_IO1) && (addr & 0xff) == 2)
-    {
-        banked_crt_resume_control = ef_mode[((data >> 5) & 4) | (data & 2) |
-                                           (((data >> 2) & 1) & ~data)];
-    }
-    ef_write_handler(control, addr, data);
-}
-FORCE_INLINE bool efx_read_handler(u32 control, u32 addr)
-{
-    return ef_read_handler(control, addr);
-}
-FORCE_INLINE u32 efx_early_vic_handler(u32 addr) { return ef_early_vic_handler(addr); }
-FORCE_INLINE bool efx_vic_read_handler(u32 control, u32 data) { return ef_vic_read_handler(control, data); }
-C64_VIC_BUS_HANDLER(efx)
-
 static void ef_init(void)
 {
-    if (ef_extended) banked_crt_resume_control = STATUS_LED_ON|CRT_PORT_ULTIMAX;
+    if (easyflash_extended)
+        magic_desk_16_resume_mode = STATUS_LED_ON|CRT_PORT_ULTIMAX;
     C64_CRT_CONTROL(STATUS_LED_ON|CRT_PORT_ULTIMAX);
 }
 

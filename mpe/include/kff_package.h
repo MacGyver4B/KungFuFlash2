@@ -5,6 +5,13 @@
 #define KFF_PACKAGE_H
 #include "kff_mpe.h"
 #include "kff_lz4.h"
+#if defined(__arm__)
+#define MPM_COLD __attribute__((section(".flash"),noinline))
+#define KFP_COLD __attribute__((section(".flash"),noinline))
+#else
+#define KFP_COLD inline
+#endif
+#include "mgc1_directory.h"
 #include <string.h>
 #define KFP_MAGIC 0x3150464bu
 #define KFP_PLATFORM 0x3246464bu
@@ -29,6 +36,10 @@ typedef struct {
     uint8_t cache[KFP_CACHE_BLOCKS][KFP_BLOCK];
     uint8_t packed[KFP_BLOCK]; /* Fixed workspace, never on the game stack. */
 } KfpReader;
+static inline int kfp_game_id_valid(const char *id){
+    static const char ids[][16]={"MONKEY","LOOM","DOOM","SQ3","LSL2","COLONEL","HAMSTEROS"};
+    for(unsigned i=0;i<sizeof ids/sizeof ids[0];i++)if(!memcmp(id,ids[i],16))return 1;return 0;
+}
 static inline int kfp_module_matches(const KfpHeader *package,const KfmHeader *module){
     return package&&module&&((!memcmp(package->game_id,"SQ3",4)||!memcmp(package->game_id,"LSL2",5)||!memcmp(package->game_id,"COLONEL",8))?module->reserved[0]==0:
         !memcmp(package->game_id,"DOOM",5)?module->reserved[0]==KFM_DOOM_PROFILE:
@@ -78,8 +89,44 @@ static inline int kfp_index_valid(KfpReader *r){
         }
     }return cursor==h->file_bytes&&~crc==h->reserved[0];
 }
+/* A portable MPE is an unchanged MGC1 with a KFF2 target directory. The
+ * synthesized header is private reader state, never an on-disk KFP revision.
+ * Existing engine/client ABIs and filesystem paths are retained. */
+static KFP_COLD int kfp_mount_mgc(KfpReader *r,KfpRead read,void *context,uint32_t bytes){
+    MpmDirectory d;MpmEntry target,client,module,game;uint8_t m[128];
+    if(!mpm_open(&d,read,context,bytes)||
+       !mpm_find(&d,"targets/kff2/target.bin",&target)||target.flags||target.bytes!=128||
+       !mpm_read(&d,target.offset,m,128)||mpm_crc(m,128)!=target.crc||
+       memcmp(m,"MPT1",4)||m[4]!=1||m[5]||m[6]!=128||m[7]||
+       mpm_u32(m+8)!=KFP_PLATFORM||mpm_u32(m+12)!=KFM_ABI||
+       !mpm_text(m+16,16,0)||!kfp_game_id_valid((const char*)m+16)||
+       (strcmp(d.id,(const char*)m+16)&&(strcmp(d.id,"DOOMVM")||strcmp((const char*)m+16,"DOOM"))&&(strcmp(d.id,"SCI0VM")||strcmp((const char*)m+16,"SQ3")))||!mpm_text(m+32,64,0)||
+       !mpm_text(m+96,16,0)||!mpm_zero(m+112,12))return 0;
+    uint32_t crc=mpm_u32(m+124);memset(m+124,0,4);if(mpm_crc(m,128)!=crc)return 0;
+    if(!mpm_find(&d,"targets/kff2/client.prg",&client)||client.flags||client.bytes<3||client.bytes>0x1800||
+       !mpm_find(&d,"targets/kff2/engine.kfm",&module)||module.flags||module.bytes<64||module.bytes>64+KFM_DOOM_CODE_SIZE+KFM_DOOM_DATA_SIZE||
+       !mpm_name((const char*)m+32)||!mpm_find(&d,(const char*)m+32,&game)||game.flags!=1)return 0;
+    /* Target executables are verified before the caller launches its C64
+     * client. Game members retain independent CRC-checked 4 KiB blocks. */
+    KfmHeader engine;uint8_t load[2];
+    if(!mpm_check_crc(&d,client.offset,client.bytes,client.crc)||
+       !mpm_check_crc(&d,module.offset,module.bytes,module.crc)||
+       !mpm_read(&d,client.offset,load,2)||load[0]!=1||load[1]!=8||
+       !mpm_read(&d,module.offset,&engine,sizeof engine)||!kfm_header_valid(&engine,module.bytes))return 0;
+    KfpHeader *h=&r->header;memset(h,0,sizeof *h);
+    h->magic=KFP_MAGIC;h->version=2;h->header_bytes=128;h->file_bytes=bytes;h->platform=KFP_PLATFORM;
+    h->client_offset=client.offset;h->client_bytes=client.bytes;h->client_crc=client.crc;
+    h->module_offset=module.offset;h->module_bytes=module.bytes;h->module_crc=module.crc;
+    h->game_offset=game.table;h->game_bytes=game.bytes;h->game_crc=game.crc;h->block_bytes=4096;
+    memcpy(h->game_id,m+16,16);h->reserved[0]=game.table_crc;
+    if(!kfp_module_matches(h,&engine))return 0;
+    r->read=read;r->context=context;return 1;
+}
 static inline int kfp_mount(KfpReader *r,KfpRead read,void *context,uint32_t bytes){
     memset(r,0,sizeof(*r));kfp_cache_clear(r);
+    uint8_t magic[4];
+    if(!read||bytes<128||!read(context,0,magic,4))return 0;
+    if(!memcmp(magic,"C64 ",4))return kfp_mount_mgc(r,read,context,bytes);
     if(!read||!read(context,0,&r->header,sizeof r->header)||!kfp_header_valid(&r->header,bytes))return 0;
     r->read=read;r->context=context;
     if(r->header.version==2&&!kfp_index_valid(r)){r->read=0;return 0;}return 1;

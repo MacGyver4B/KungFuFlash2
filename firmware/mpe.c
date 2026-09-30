@@ -32,6 +32,9 @@ typedef struct { KfmInput input; u8 picture; } MpeQueuedInput;
 static volatile MpeQueuedInput mpe_queue[32];
 static volatile u8 mpe_queue_in,mpe_queue_out;
 static bool mpe_desktop_input;
+/* High bit advertises capacity reporting; lower five bits are free reports.
+ * One producer (C64 IRQ) and one consumer (foreground); reads do not mutate. */
+static u8 mpe_input_capacity(void){return mpe_desktop_input?(u8)(0x80|((mpe_queue_out-mpe_queue_in-1)&31)):0;}
 #ifndef MPE_BUS_ONLY
 static FIL mpe_files[4];
 static u8 mpe_file_used[4];
@@ -71,7 +74,7 @@ static volatile u8 mpe_iec_phase,mpe_iec_page;
 static volatile u8 mpe_iec_mailbox[256];
 static const volatile u8 *volatile mpe_io1_window=mpe_expected_cache;
 FORCE_INLINE bool mpe_read_handler(u32 control,u32 addr){
-    if(!(control&C64_IO2)){MPE_DATA_REPLY(mpe_regs[addr&255]);return true;}
+    if(!(control&C64_IO2)){MPE_DATA_REPLY((addr&255)==0x18?mpe_input_capacity():mpe_regs[addr&255]);return true;}
     if(!(control&C64_IO1)){MPE_DATA_REPLY(mpe_io1_window[addr&255]);return true;}
     return false;
 }

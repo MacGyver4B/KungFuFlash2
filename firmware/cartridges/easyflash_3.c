@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  *
@@ -114,7 +115,11 @@ FORCE_INLINE void ef3_write_handler(u32 control, u32 addr, u32 data)
             // $de00 EF active flash memory bank register
             case 0x00:
             {
-                crt_ptr = crt_banks[data & 0x3f];
+                // Altered: larger ROM images use the shared foreground cache.
+                if (easyflash_extended)
+                    magic_desk_16_select_bank(data & magic_desk_16_bank_mask);
+                else
+                    crt_ptr = crt_banks[data & 0x3f];
             }
             return;
 
@@ -133,6 +138,7 @@ FORCE_INLINE void ef3_write_handler(u32 control, u32 addr, u32 data)
             {
                 u32 mode = ef_mode[((data >> 5) & 0x04) | (data & 0x02) |
                                    (((data >> 2) & 0x01) & ~data)];
+                if (easyflash_extended) magic_desk_16_resume_mode = mode;
                 C64_CRT_CONTROL(mode);
             }
             return;

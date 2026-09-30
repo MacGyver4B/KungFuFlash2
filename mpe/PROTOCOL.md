@@ -14,7 +14,8 @@ remains compatible with existing packages.
 
 The KFF2 menu recognizes an exact `.MPE` extension and selects CFG_MPE, an
 appended boot type preserving existing saved-config values. It validates a
-KFP1 package and its embedded receiver, then uses the upstream direct PRG
+portable MGC1 package carrying a KFF2 target or a legacy KFP1 package and its
+embedded receiver, then uses the upstream direct PRG
 loader. The firmware waits for the receiver's KFM1 request before replacing
 the EasyFlash USB handler: the upstream loader's final trampoline still uses
 IO2 RAM. The C64 program and all graphics then execute/read from C64 RAM.
@@ -25,7 +26,7 @@ IO2 RAM. The C64 program and all graphics then execute/read from C64 RAM.
 | 0x24020000–0x2407FFFF | Initialized data/BSS/workspace, 384 KiB |
 | 0x24080000–0x240FFFFF | Game resource arena, 512 KiB |
 | Existing ITCM/DTCM | KFF2 firmware, IO handlers, filesystem, 48 KiB stack reserve |
-| AHB SRAM after the existing 64 KiB dat_buf | Checked 12-block game cache and reader state; total AHB allocation 114,884 / 131,072 bytes |
+| AHB SRAM after the existing 64 KiB dat_buf | Checked 12-block game cache, reader state and cartridge SD indexes; total AHB allocation 125,152 / 131,072 bytes |
 
 The firmware invalidates the cartridge buffer signature and removes ROM
 mapping before reusing AXI SRAM. KFM1 is a new image format, with a 64-byte
@@ -35,8 +36,11 @@ Modules are trusted native code; CRCs detect corruption, not hostile code.
 
 ## Single-file package
 
-KFP1 uses `.MPE` for the KFF2 single-game workflow. It is deliberately a distinct
-platform format from Teensy's MGC1/MVM images; a Teensy image fails admission.
+Legacy KFP1 uses `.MPE` for the KFF2 single-game workflow. Portable `.MPE` files
+retain the MGC1/MVM outer format and add KFF2's native target directory; see
+[PORTABLE-MPE.md](../docs/PORTABLE-MPE.md). A legacy Teensy image with no KFF2
+target still fails KFF2 admission. Selecting a target keeps the existing KFM1
+ABI 8 and synthesizes the following KFP reader state only in memory.
 The 128-byte little-endian header contains the following 32-bit fields:
 
 | Byte | Field |
@@ -94,6 +98,7 @@ while a game is running. No direct VIC-II cartridge fetch mode is added.
 | $DF14 | C64 write | Commit input with displayed picture sequence |
 | $DF15 | C64 write | One grants storage; zero acknowledges release and completed raster resync |
 | $DF16 | C64 read | First Prism+ packet submitted; enables frame-end storage protocol |
+| $DF18 | C64 read | Desktop input queue capacity: bit 7 advertises the feature, bits 0–4 give free slots; zero for game receivers |
 | $DF19 | C64 read | Zero refillable, one queue ready, two picture complete, three DMA owns queue |
 | $DF1E | C64 write | Border DMA grant, bound to the current picture sequence |
 | $DF1F | C64 read | One during the DMA hold; zero after release |

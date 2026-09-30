@@ -6,7 +6,7 @@ Kung Fu Flash 2 is the big brother of [Kung Fu Flash](https://codeberg.org/KimJo
 
 **Currently, this project is considered experimental** and provides the same features as Kung Fu Flash, with these notable exceptions:
 
-* CRT files are loaded into RAM, not flash, making large CRT files startup faster. However, changes to EasyFlash cartridges are lost if power is turned off, unless saved via the menu first
+* CRT files are loaded into RAM, not flash, making large CRT files startup faster. However, changes to EasyFlash cartridges, such as high scores or saved games, are lost if power is turned off, unless saved first by pressing the menu button
 * The cartridge detects if the C64/C128 is reset. This allows the use of an additional reset button on the C64 or the built-in reset button on the C128
 * REU emulation has been added
 
@@ -14,6 +14,17 @@ Kung Fu Flash 2 is the big brother of [Kung Fu Flash](https://codeberg.org/KimJo
 
 Kung Fu Flash 2 can emulate different cartridge types, load PRG files and use D64 disk images.
 Just place your desired CRT, PRG or D64 files on a FAT formatted microSD card and use the built-in launcher to execute them.
+
+## Mean Hamster extensions
+
+This branch adds Magic Desk 16 cartridges through 2 MiB, manual portable MPE
+loading, and read-only 2/4 MiB EasyFlash ROMs. A portable MPE file carries each
+device's compiled runtime and can share matching game content. The original
+launcher and saved native startup remain in use.
+
+See [the contribution guide](docs/MHS-CONTRIBUTION.md),
+[portable MPE format](docs/PORTABLE-MPE.md), and
+[extended EasyFlash notes](docs/EASYFLASH-ROM.md) for build commands and checks.
 
 ## Hardware
 

@@ -631,17 +631,25 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             sd_send_prg_message("Loading CRT file.");
             crt_buf_invalidate();
 
-            // Magic Desk 16 is indexed and preloaded by c64_set_mode(). This
+            int extended = header.cartridge_type == CRT_EASYFLASH ?
+                easyflash_extended_probe(&file) : 0;
+            if (extended < 0)
+            {
+                file_close(&file);
+                return handle_unsupported(file_name);
+            }
+            // SD-backed images are indexed and preloaded by c64_set_mode(). This
             // leaves the generic eager CRT loader unchanged for every
             // existing cartridge type.
-            if (header.cartridge_type == CRT_MAGIC_DESK_16K)
+            if (header.cartridge_type == CRT_MAGIC_DESK_16K || extended)
             {
                 file_close(&file);
                 cfg_file.crt.type = header.cartridge_type;
                 cfg_file.crt.hw_rev = header.hardware_revision;
                 cfg_file.crt.exrom = header.exrom;
                 cfg_file.crt.game = header.game;
-                cfg_file.crt.flags = CRT_FLAG_NONE;
+                cfg_file.crt.flags = extended ? CRT_FLAG_EF_EXTENDED |
+                    (flags & SELECT_FLAG_VIC ? CRT_FLAG_VIC : 0) : CRT_FLAG_NONE;
                 cfg_file.boot_type = CFG_CRT;
                 return CMD_WAIT_SYNC;
             }

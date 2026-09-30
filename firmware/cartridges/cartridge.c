@@ -43,7 +43,6 @@ static u32 freezer_state;
 #include "dinamic.c"
 #include "zaxxon.c"
 #include "magic_desk.c"
-#include "banked_crt.c"
 #include "magic_desk_16.c"
 #include "super_snapshot_5.c"
 #include "comal80.c"
@@ -119,11 +118,6 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 
         case CRT_OCEAN_TYPE_1:
         case CRT_EASYFLASH:
-            if (cartridge_type == CRT_EASYFLASH && ef_extended)
-            {
-                banked_crt_resume_handler = NTSC_OR_PAL_HANDLER(efx);
-                return banked_crt_resume_handler;
-            }
             if (cartridge_type != CRT_EASYFLASH || vic_support)
             {
                 return NTSC_OR_PAL_HANDLER(ef);
@@ -257,6 +251,8 @@ static void crt_install_handler(CFG_CRT_HEADER *crt_header)
     u32 cartridge_type = crt_header->type;
     bool vic_support = (crt_header->flags & CRT_FLAG_VIC) != 0;
     void (*handler)(void) = crt_get_handler(cartridge_type, vic_support);
+    if (easyflash_extended && cartridge_type == CRT_EASYFLASH)
+        magic_desk_16_resume_handler = handler;
     C64_INSTALL_HANDLER(handler);
 }
 

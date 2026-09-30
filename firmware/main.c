@@ -116,7 +116,7 @@ int main(void)
     else if (cfg_file.boot_type == CFG_CRT &&
              cfg_file.crt.type == CRT_EASYFLASH)
     {
-        if (ef_extended) easyflash_rom_cache_loop();
+        if (easyflash_extended) magic_desk_16_cache_loop();
         else eapi_loop();
     }
     else if (cfg_file.boot_type == CFG_CRT &&

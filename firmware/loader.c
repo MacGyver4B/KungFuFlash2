@@ -34,13 +34,9 @@
 
 static FIL magic_desk_16_file;
 static bool magic_desk_16_file_open;
-static FSIZE_t magic_desk_16_bank_offset[MD16_LOGICAL_BANKS];
-
-// Foreground SD metadata does not need the time-critical C64 bus RAM.
-static FIL easyflash_rom_file __attribute__((section(".sram2.3"),aligned(32)));
-static bool easyflash_rom_file_open;
-static FSIZE_t easyflash_rom_offset[BANKED_LOGICAL_BANKS][2]
-    __attribute__((section(".sram2.3"),aligned(32)));
+// Altered: the shared cache also indexes 2/4 MiB ROM-only EasyFlash images.
+__attribute__((section(".sram2.3"))) static FSIZE_t magic_desk_16_bank_offset[CRT_CACHE_LOGICAL_BANKS];
+static int easyflash_extended_probe(FIL *file);
 
 static bool chdir_last(void);
 
@@ -115,7 +111,6 @@ static u16 txt_load_file(FIL *file)
     return len;
 }
 
-__attribute__((section(".flash"),noinline))
 static bool crt_load_header(FIL *file, CRT_HEADER *header)
 {
     u32 len = file_read(file, header, sizeof(CRT_HEADER));
@@ -193,7 +188,6 @@ static bool crt_write_header(FIL *file, u16 type, u8 exrom, u8 game, const char 
     return len == sizeof(CRT_HEADER);
 }
 
-__attribute__((section(".flash"),noinline))
 static bool crt_load_chip_header(FIL *file, CRT_CHIP_HEADER *header)
 {
     u32 len = file_read(file, header, sizeof(CRT_CHIP_HEADER));
@@ -285,8 +279,7 @@ static s32 crt_get_offset(CRT_CHIP_HEADER *header, u16 cartridge_type)
     return offset;
 }
 
-__attribute__((section(".flash"),noinline))
-static u8 crt_load_file(FIL *crt_file, u16 cartridge_type)
+__attribute__((section(".flash"),noinline)) static u8 crt_load_file(FIL *crt_file, u16 cartridge_type)
 {
     memset(crt_buf, 0xff, sizeof(crt_buf));
     u8 banks_in_use = 0;
@@ -347,10 +340,9 @@ static void magic_desk_16_close_file(void)
     }
 }
 
-__attribute__((section(".flash"),noinline))
 static bool magic_desk_16_scan_file(FIL *crt_file, u8 *bank_count)
 {
-    u8 valid[BANKED_LOGICAL_BANKS];
+    u8 valid[MD16_LOGICAL_BANKS];
     memset(valid, 0, sizeof(valid));
 
     for (u16 bank=0; bank<MD16_LOGICAL_BANKS; bank++)
@@ -425,17 +417,16 @@ static bool magic_desk_16_scan_file(FIL *crt_file, u8 *bank_count)
         }
     }
 
-    banked_crt_cache_set_layout(valid, highest_bank);
+    magic_desk_16_cache_set_layout(valid);
     *bank_count = banks;
     return true;
 }
 
-__attribute__((section(".flash"),noinline))
-static bool load_magic_desk_16(void)
+__attribute__((section(".flash"),noinline)) static bool load_magic_desk_16(void)
 {
     crt_buf_invalidate();
     magic_desk_16_close_file();
-    banked_crt_cache_reset(magic_desk_16_handler, STATUS_LED_ON|CRT_PORT_16K);
+    magic_desk_16_cache_reset();
     dbg("Loading Magic Desk 16 CRT");
 
     if (!cfg_file.file[0] || !chdir_last() ||
@@ -468,19 +459,19 @@ static bool load_magic_desk_16(void)
                        magic_desk_16_bank_offset[slot]) ||
             file_read(&magic_desk_16_file, crt_banks[slot], MD16_BANK_SIZE) !=
                 MD16_BANK_SIZE ||
-            !banked_crt_cache_publish_loaded(slot, slot))
+            !magic_desk_16_cache_publish_loaded(slot, slot))
         {
             err("Failed to preload Magic Desk 16 bank %u", slot);
             magic_desk_16_close_file();
-            banked_crt_cache_reset(magic_desk_16_handler, STATUS_LED_ON|CRT_PORT_16K);
+            magic_desk_16_cache_reset();
             return false;
         }
     }
 
-    if (!banked_crt_cache_start(0))
+    if (!magic_desk_16_cache_start(0))
     {
         magic_desk_16_close_file();
-        banked_crt_cache_reset(magic_desk_16_handler, STATUS_LED_ON|CRT_PORT_16K);
+        magic_desk_16_cache_reset();
         return false;
     }
 
@@ -493,154 +484,43 @@ static bool load_magic_desk_16(void)
     return true;
 }
 
-static void magic_desk_16_cache_loop(void)
+#include "easyflash_extended_loader.c"
+
+static void magic_desk_16_cache_poll(void)
 {
-    while (true)
+    u8 bank;
+    u8 slot;
+    u8 *destination;
+    if (magic_desk_16_refill_claim(&bank, &slot, &destination))
     {
-        u16 bank;
-        u8 slot;
-        u8 *destination;
-        if (banked_crt_refill_claim(&bank, &slot, &destination))
-        {
-            bool success = magic_desk_16_file_open &&
+        bool success = easyflash_extended ?
+            easyflash_extended_read_bank(bank, destination) :
+            (magic_desk_16_file_open &&
                 magic_desk_16_bank_offset[bank] != MD16_OFFSET_INVALID &&
                 file_seek(&magic_desk_16_file,
                           magic_desk_16_bank_offset[bank]) &&
                 file_read(&magic_desk_16_file, destination, MD16_BANK_SIZE) ==
-                    MD16_BANK_SIZE;
+                    MD16_BANK_SIZE);
+        magic_desk_16_refill_publish(bank, slot, success);
+    }
 
-            banked_crt_refill_publish(bank, slot, success);
-        }
-
-        // The cache marks fatal only after the DMA hold handler has safely
-        // disabled the cartridge and released /DMA.
-        if (banked_crt_refill_fatal())
-        {
-            magic_desk_16_close_file();
-            restart_to_menu();
-        }
+    // Fatal is published after the DMA callback disables the cart and releases
+    // the C64. Keep this recovery path shared by MD16 and enlarged EasyFlash.
+    if (magic_desk_16_refill_fatal())
+    {
+        magic_desk_16_close_file();
+        restart_to_menu();
     }
 }
 
-static void crt_install_eapi(u16 cartridge_type);
-
-// Proposed Type-32 ROM extension: 7/8 bank bits, unchanged $de02 and IO2.
-// Missing halves read as erased ROM; the highest CHIP bank selects capacity.
-static void easyflash_rom_close_file(void)
+static void magic_desk_16_cache_loop(void)
 {
-    if (easyflash_rom_file_open) file_close(&easyflash_rom_file);
-    easyflash_rom_file_open = false;
-}
-
-__attribute__((section(".flash"),noinline))
-static bool easyflash_rom_read_bank(u16 bank, u8 *destination)
-{
-    memset(destination, 0xff, BANKED_BANK_SIZE);
-    for (u8 half=0; half<2; half++)
-    {
-        FSIZE_t offset = easyflash_rom_offset[bank][half];
-        if (offset == MD16_OFFSET_INVALID) continue;
-        if (!easyflash_rom_file_open || !file_seek(&easyflash_rom_file, offset) ||
-            file_read(&easyflash_rom_file, destination + half*8192, 8192) != 8192)
-            return false;
-    }
-    return true;
-}
-
-__attribute__((section(".flash"),noinline))
-static bool load_easyflash_rom(void)
-{
-    crt_buf_invalidate();
-    ef_extended = false;
-    ef_bank_mask = 0x3f;
-    easyflash_rom_close_file();
-    if (!cfg_file.file[0] || !chdir_last() ||
-        !file_open(&easyflash_rom_file, cfg_file.file, FA_READ)) return false;
-    easyflash_rom_file_open = true;
-    CRT_HEADER header;
-    if (!crt_load_header(&easyflash_rom_file, &header) ||
-        header.cartridge_type != CRT_EASYFLASH) goto failed;
-    for (u16 bank=0; bank<BANKED_LOGICAL_BANKS; bank++)
-        for (u8 half=0; half<2; half++)
-            easyflash_rom_offset[bank][half] = MD16_OFFSET_INVALID;
-    u16 highest = 0, chips = 0;
-    while (!f_eof(&easyflash_rom_file))
-    {
-        CRT_CHIP_HEADER chip;
-        if (!crt_load_chip_header(&easyflash_rom_file, &chip) ||
-            chip.bank >= BANKED_LOGICAL_BANKS ||
-            (chip.chip_type != CRT_CHIP_ROM && chip.chip_type != CRT_CHIP_FLASH) ||
-            chip.image_size != 8192 ||
-            (chip.start_address != 0x8000 && chip.start_address != 0xa000 &&
-             chip.start_address != 0xe000)) goto failed;
-        u8 half = chip.start_address != 0x8000;
-        if (easyflash_rom_offset[chip.bank][half] != MD16_OFFSET_INVALID) goto failed;
-        FSIZE_t offset = f_tell(&easyflash_rom_file);
-        FSIZE_t end = offset + chip.packet_length - sizeof(CRT_CHIP_HEADER);
-        if (end < offset || end > f_size(&easyflash_rom_file)) goto failed;
-        easyflash_rom_offset[chip.bank][half] = offset;
-        if (highest < chip.bank) highest = chip.bank;
-        chips++;
-        if (!file_seek(&easyflash_rom_file, end)) goto failed;
-    }
-    if (!chips) goto failed;
-    ef_bank_mask = highest >= 128 ? 0xff : (highest >= 64 ? 0x7f : 0x3f);
-    ef_extended = ef_bank_mask != 0x3f;
-    if (!ef_extended)
-    {
-        // Keep the 1MB USB/EAPI/VIC handlers and save path exactly as before.
-        for (u16 bank=0; bank<64; bank++)
-            if (!easyflash_rom_read_bank(bank, crt_banks[bank])) goto failed;
-        crt_install_eapi(CRT_EASYFLASH);
-        easyflash_rom_close_file();
-        crt_buf_valid(highest + 1);
-        return true;
-    }
-    u8 valid[BANKED_LOGICAL_BANKS] = {0};
-    for (u16 bank=0; bank<=ef_bank_mask; bank++) valid[bank] = true;
-    banked_crt_cache_reset(efx_pal_handler, STATUS_LED_ON|CRT_PORT_ULTIMAX);
-    banked_crt_cache_set_layout(valid, ef_bank_mask);
-    for (u8 slot=0; slot<64; slot++)
-    {
-        if (!easyflash_rom_read_bank(slot, crt_banks[slot]) ||
-            !banked_crt_cache_publish_loaded(slot, slot)) goto failed;
-    }
-    // Classic EAPI programs and erases 1MB. It is not installed for larger ROMs.
-    if (memcmp(crt_banks[0] + EAPI_OFFSET, "eapi", 4) == 0)
-    {
-        wrn("Extended EasyFlash supports read-only ROM, not EAPI");
-        goto failed;
-    }
-    if (!banked_crt_cache_start(0)) goto failed;
-    crt_buf_valid(64);
-    return true;
-failed:
-    err("Invalid or unreadable EasyFlash ROM CRT");
-    easyflash_rom_close_file();
-    ef_extended = false;
-    ef_bank_mask = 0x3f;
-    return false;
-}
-
-static void easyflash_rom_cache_loop(void)
-{
-    while (true)
-    {
-        u16 bank; u8 slot; u8 *destination;
-        if (banked_crt_refill_claim(&bank, &slot, &destination))
-            banked_crt_refill_publish(bank, slot,
-                                     easyflash_rom_read_bank(bank, destination));
-        if (banked_crt_refill_fatal())
-        {
-            easyflash_rom_close_file();
-            restart_to_menu();
-        }
-    }
+    while (true) magic_desk_16_cache_poll();
 }
 
 static void crt_install_eapi(u16 cartridge_type)
 {
-    if (cartridge_type == CRT_EASYFLASH &&
+    if (cartridge_type == CRT_EASYFLASH && !easyflash_extended &&
         memcmp("eapi", crt_buf + EAPI_OFFSET, 4) == 0)
     {
         convert_to_ascii(scratch_buf, crt_buf + EAPI_OFFSET + 4, 16);
@@ -1045,11 +925,23 @@ static bool load_crt(void)
     {
         CRT_HEADER header;
         if (!crt_load_header(&file, &header) ||
-            !crt_is_supported(header.cartridge_type) ||
-            !(banks = crt_load_file(&file, header.cartridge_type)))
+            !crt_is_supported(header.cartridge_type))
         {
             return false;
         }
+        if (header.cartridge_type == CRT_EASYFLASH)
+        {
+            int extended = easyflash_extended_probe(&file);
+            if (extended < 0) { file_close(&file); return false; }
+            if (extended)
+            {
+                file_close(&file);
+                cfg_file.crt.flags |= CRT_FLAG_EF_EXTENDED;
+                return load_easyflash_extended();
+            }
+            cfg_file.crt.flags &= ~CRT_FLAG_EF_EXTENDED;
+        }
+        if (!(banks = crt_load_file(&file, header.cartridge_type))) return false;
 
         crt_install_eapi(header.cartridge_type);
     }
@@ -1206,13 +1098,6 @@ static bool c64_set_mode(void)
     }
     c64_disable();
 
-    // Every SD-backed cartridge rebuilds its index below. Other launch modes,
-    // including raw 1MB ROMs and USB, must not inherit its file or bank mask.
-    magic_desk_16_close_file();
-    easyflash_rom_close_file();
-    ef_extended = false;
-    ef_bank_mask = 0x3f;
-
     bool result = false;
     switch (cfg_file.boot_type)
     {
@@ -1259,10 +1144,10 @@ static bool c64_set_mode(void)
                 }
             }
             else if (cfg_file.crt.type == CRT_EASYFLASH &&
-                     !(cfg_file.crt.flags & CRT_FLAG_ROM))
+                     (cfg_file.crt.flags & CRT_FLAG_EF_EXTENDED))
             {
-                // Rebuild the RAM index even after a persistent-buffer restart.
-                if (!load_easyflash_rom()) break;
+                // The SD index and DMA state are not persistent across reset.
+                if (!load_easyflash_extended()) break;
             }
             // Check if we have any other CRT image in memory
             else if (!crt_buf_is_valid() && !load_crt())

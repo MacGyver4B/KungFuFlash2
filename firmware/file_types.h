@@ -208,6 +208,7 @@ typedef enum
 {
     CRT_FLAG_NONE       = 0x00,
     CRT_FLAG_ROM        = 0x01, // CRT is loaded from a ROM file
+    CRT_FLAG_EF_EXTENDED = 0x02, // ROM-only EasyFlash uses an SD-backed bank cache
 
     CRT_FLAG_VIC        = 0x80  // Support VIC/C128 2MHz mode reads (EF only)
 } CFG_CRT_FLAGS;
