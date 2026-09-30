@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  *
@@ -122,8 +123,36 @@ FORCE_INLINE void ef_write_handler(u32 control, u32 addr, u32 data)
     }
 }
 
+static bool ef_extended;
+static u8 ef_bank_mask = 0x3f;
+void efx_pal_handler(void);
+void efx_ntsc_handler(void);
+
+FORCE_INLINE void efx_write_handler(u32 control, u32 addr, u32 data)
+{
+    if (!(control & C64_IO1) && (addr & 0xff) == 0)
+    {
+        banked_crt_select_bank(data & ef_bank_mask);
+        return;
+    }
+    if (!(control & C64_IO1) && (addr & 0xff) == 2)
+    {
+        banked_crt_resume_control = ef_mode[((data >> 5) & 4) | (data & 2) |
+                                           (((data >> 2) & 1) & ~data)];
+    }
+    ef_write_handler(control, addr, data);
+}
+FORCE_INLINE bool efx_read_handler(u32 control, u32 addr)
+{
+    return ef_read_handler(control, addr);
+}
+FORCE_INLINE u32 efx_early_vic_handler(u32 addr) { return ef_early_vic_handler(addr); }
+FORCE_INLINE bool efx_vic_read_handler(u32 control, u32 data) { return ef_vic_read_handler(control, data); }
+C64_VIC_BUS_HANDLER(efx)
+
 static void ef_init(void)
 {
+    if (ef_extended) banked_crt_resume_control = STATUS_LED_ON|CRT_PORT_ULTIMAX;
     C64_CRT_CONTROL(STATUS_LED_ON|CRT_PORT_ULTIMAX);
 }
 

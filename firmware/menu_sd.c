@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
  *
@@ -526,6 +527,10 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
 {
     switch (file_type)
     {
+        case FILE_MPE:
+            cfg_file.boot_type = CFG_MPE;
+            return CMD_WAIT_SYNC;
+
         case FILE_PRG:
         case FILE_P00:
         {
@@ -625,6 +630,21 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
 
             sd_send_prg_message("Loading CRT file.");
             crt_buf_invalidate();
+
+            // Magic Desk 16 is indexed and preloaded by c64_set_mode(). This
+            // leaves the generic eager CRT loader unchanged for every
+            // existing cartridge type.
+            if (header.cartridge_type == CRT_MAGIC_DESK_16K)
+            {
+                file_close(&file);
+                cfg_file.crt.type = header.cartridge_type;
+                cfg_file.crt.hw_rev = header.hardware_revision;
+                cfg_file.crt.exrom = header.exrom;
+                cfg_file.crt.game = header.game;
+                cfg_file.crt.flags = CRT_FLAG_NONE;
+                cfg_file.boot_type = CFG_CRT;
+                return CMD_WAIT_SYNC;
+            }
 
             u8 banks = crt_load_file(&file, header.cartridge_type);
             if (!banks)

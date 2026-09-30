@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  *
@@ -101,6 +102,9 @@ typedef enum
 	CRT_FREEZE_FRAME_MK2,
     CRT_PARTNER_64,
 
+    // Newer C64 cartridge IDs not represented by the sequential list above
+    CRT_MAGIC_DESK_16K = 85,
+
     // KFF specific extensions
     CRT_C128_CARTRIDGE = 0x8000,
     CRT_C128_NORMAL_CARTRIDGE = CRT_C128_CARTRIDGE,
@@ -165,6 +169,7 @@ typedef enum
     FILE_T64_PRG,
     FILE_ROM,
     FILE_TXT,
+    FILE_MPE,
 
     FILE_UPD        = 0xfe,
     FILE_UNKNOWN
@@ -195,7 +200,8 @@ typedef enum
     CFG_BASIC,
     CFG_KILL,
     CFG_BASIC_C128,
-    CFG_DIAG
+    CFG_DIAG,
+    CFG_MPE
 } CFG_BOOT_TYPE;
 
 typedef enum

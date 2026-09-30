@@ -33,3 +33,7 @@ build/
 *.exe
 *.out
 *.app
+
+# MHS host/build artifacts
+.build/
+3rd_party/libef3usb/libef3usb.lib

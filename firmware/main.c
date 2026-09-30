@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
  *
@@ -39,11 +40,23 @@
 #include "disk_drive.c"
 #include "eapi.c"
 #include "diagnostic.c"
+#include "mpe.c"
+
+/* A hardware SPECIAL press must escape even a failed module's foreground
+ * loop. Reuse the one-time Classic intent; do not change saved boot settings. */
+__attribute__((section(".flash"),noinline,noreturn)) static void hos_special_restart(void)
+{
+    hos_boot_remember();
+    hos_boot_seal(HOS_BOOT_CLASSIC);
+    system_restart();
+}
 
 int main(void)
 {
     configure_system();
     log_print("\nSystem configured\n");
+
+    hos_update_boot();
 
     while (!mount_sd_card())
     {
@@ -74,12 +87,23 @@ int main(void)
 #endif
     }
 
+    if (mpe_requested()) memset(crt_ram_buf + 0xf0, 0, 5);
     if (!c64_set_mode())
     {
         c64_disable();
         restart_to_menu();
     }
 
+    if (mpe_requested())
+    {
+        if (mpe_package_open && mpe_package_is_desktop())
+        {
+            special_button_desktop_enable(true);
+        }
+        mpe_run();
+        /* Keep the diagnostic registers readable on a failed module load. */
+        while (true) {}
+    }
     if (cfg_file.boot_type == CFG_TXT)
     {
         start_text_reader();
@@ -92,7 +116,13 @@ int main(void)
     else if (cfg_file.boot_type == CFG_CRT &&
              cfg_file.crt.type == CRT_EASYFLASH)
     {
-        eapi_loop();
+        if (ef_extended) easyflash_rom_cache_loop();
+        else eapi_loop();
+    }
+    else if (cfg_file.boot_type == CFG_CRT &&
+             cfg_file.crt.type == CRT_MAGIC_DESK_16K)
+    {
+        magic_desk_16_cache_loop();
     }
     else if (cfg_file.boot_type == CFG_DIAG)
     {

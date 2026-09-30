@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  *
@@ -74,6 +75,10 @@ static u8 card_info[36];    // CSD, CID, OCR
 
 static DSTATUS dstatus = STA_NOINIT;
 
+/* MHS alteration: MPE holds the C64 during filesystem calls. Bound polling
+ * with its independent TIM2 clock, including when write polling masks IRQs.
+ * Other cartridge modes leave this guard disabled. */
+#include "sdmmc_mpe_timeout.c"
 
 static void sdmmc_init(void)
 {
@@ -169,6 +174,7 @@ static void byte_swap(u8 *dest, u32 src)
 
 static bool sdmmc_cmd_send(u8 idx, u32 arg, int resp_type, u32 *buf)
 {
+    if (sdmmc_mpe_expired(1)) return false;
     if (IS_ACMD(idx)) // ACMD class
     {
         if (!sdmmc_cmd_send(55, card_rca, RESP_SHORT, buf) ||
@@ -196,7 +202,10 @@ static bool sdmmc_cmd_send(u8 idx, u32 arg, int resp_type, u32 *buf)
     SDMMC2->CMD = cmd;
 
     // Wait for command transfer to finish
-    while (SDMMC2->STA & SDMMC_STA_CPSMACT);
+    while (SDMMC2->STA & SDMMC_STA_CPSMACT)
+    {
+        if (sdmmc_mpe_expired(1)) return false;
+    }
 
     if (resp_type == RESP_NONE)
     {
@@ -208,6 +217,7 @@ static bool sdmmc_cmd_send(u8 idx, u32 arg, int resp_type, u32 *buf)
         // Wait for response
         do
         {
+            if (sdmmc_mpe_expired(2)) return false;
             sta = SDMMC2->STA;
         }
         while (!(sta & (SDMMC_STA_CMDREND|SDMMC_STA_CTIMEOUT|SDMMC_STA_CCRCFAIL)));
@@ -254,6 +264,7 @@ static bool sdmmc_check_ready(void)
     timer_start_ms(250);
     while (!timer_elapsed() || ++i < 2)
     {
+        if (sdmmc_mpe_expired(3)) return false;
         if (sdmmc_cmd_send(13, card_rca, RESP_SHORT, &resp)
             && (resp & 0x0100))
         {
@@ -453,6 +464,7 @@ static bool disk_read_imp(BYTE* buf, DWORD sector, UINT count)
     u32 sta;
     do
     {
+        if (sdmmc_mpe_expired(4)) return false;
         sta = SDMMC2->STA;
         if (!(sta & SDMMC_STA_RXFIFOE) && buf32 < buf32_end)
         {
@@ -464,6 +476,7 @@ static bool disk_read_imp(BYTE* buf, DWORD sector, UINT count)
     // Read data still in FIFO
 	while (!(SDMMC2->STA & SDMMC_STA_RXFIFOE) && buf32 < buf32_end)
     {
+        if (sdmmc_mpe_expired(4)) return false;
         *buf32++ = SDMMC2->FIFO;
 	}
 
@@ -475,10 +488,10 @@ static bool disk_read_imp(BYTE* buf, DWORD sector, UINT count)
     // Stop multi block transfer
     if (cmd == 18)
     {
-        sdmmc_cmd_send(12, 0, RESP_SHORT, &resp);
+        if (!sdmmc_cmd_send(12, 0, RESP_SHORT, &resp)) return false;
     }
 
-    return !(sta & SDMMC_STA_TRX_ERROR_FLAGS);
+    return buf32 == buf32_end && !(sta & SDMMC_STA_TRX_ERROR_FLAGS);
 }
 
 DRESULT disk_read(BYTE pdrv, BYTE* buf, DWORD sector, UINT count)
@@ -564,6 +577,11 @@ static bool disk_write_imp(const BYTE* buf, DWORD sector, UINT count)
     u32 sta;
     do
     {
+        if (sdmmc_mpe_expired(5))
+        {
+            __enable_irq();
+            return false;
+        }
         sta = SDMMC2->STA;
         if (!(sta & SDMMC_STA_TXFIFOF) && buf32 < buf32_end)
         {
@@ -581,10 +599,10 @@ static bool disk_write_imp(const BYTE* buf, DWORD sector, UINT count)
     // Stop multi block transfer
     if (cmd == 25)
     {
-        sdmmc_cmd_send(12, 0, RESP_SHORT, &resp);
+        if (!sdmmc_cmd_send(12, 0, RESP_SHORT, &resp)) return false;
     }
 
-    return !(sta & SDMMC_STA_TRX_ERROR_FLAGS);
+    return buf32 == buf32_end && !(sta & SDMMC_STA_TRX_ERROR_FLAGS);
 }
 
 DRESULT disk_write(BYTE pdrv, const BYTE* buf, DWORD sector, UINT count)

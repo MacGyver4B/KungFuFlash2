@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  *
@@ -119,6 +120,10 @@ static u8 get_file_type(FILINFO *info)
             {
                 return FILE_T64;
             }
+        }
+        else if (extension_length == 4 && compare_extension(filename, "MPE"))
+        {
+            return FILE_MPE;
         }
         else if (compare_extension(filename, "CRT"))
         {

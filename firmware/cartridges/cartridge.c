@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2025 Kim Jørgensen
  *
@@ -42,6 +43,8 @@ static u32 freezer_state;
 #include "dinamic.c"
 #include "zaxxon.c"
 #include "magic_desk.c"
+#include "banked_crt.c"
+#include "magic_desk_16.c"
 #include "super_snapshot_5.c"
 #include "comal80.c"
 #include "ross.c"
@@ -102,6 +105,9 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
         case CRT_MAGIC_DESK_DOMARK_HES_AUSTRALIA:
             return magic_desk_handler;
 
+        case CRT_MAGIC_DESK_16K:
+            return magic_desk_16_handler;
+
         case CRT_SUPER_SNAPSHOT_V5:
             return NTSC_OR_PAL_HANDLER(ss5);
 
@@ -113,6 +119,11 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 
         case CRT_OCEAN_TYPE_1:
         case CRT_EASYFLASH:
+            if (cartridge_type == CRT_EASYFLASH && ef_extended)
+            {
+                banked_crt_resume_handler = NTSC_OR_PAL_HANDLER(efx);
+                return banked_crt_resume_handler;
+            }
             if (cartridge_type != CRT_EASYFLASH || vic_support)
             {
                 return NTSC_OR_PAL_HANDLER(ef);
@@ -173,6 +184,10 @@ static void crt_init(CFG_CRT_HEADER *crt_header)
         case CRT_FUN_PLAY_POWER_PLAY:
         case CRT_MAGIC_DESK_DOMARK_HES_AUSTRALIA:
             magic_desk_init();
+            break;
+
+        case CRT_MAGIC_DESK_16K:
+            magic_desk_16_init();
             break;
 
         case CRT_SUPER_SNAPSHOT_V5:

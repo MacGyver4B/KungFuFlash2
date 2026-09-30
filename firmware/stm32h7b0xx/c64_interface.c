@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
  *
@@ -251,6 +252,22 @@ static void c64_interface_enable_no_config(void)
     __enable_irq();
 }
 
+// Re-enable the DMA-timed handler on a fresh CC4 boundary. This is used after
+// a foreground operation has temporarily quiesced the C64 interface while
+// /DMA keeps the 6510 stopped. Clearing a stale flag before enabling avoids
+// entering the DMA handler at an arbitrary point in the phi2 cycle.
+static void c64_dma_interface_enable_no_config(void)
+{
+    __disable_irq();
+    TIM1->DIER = 0;
+    TIM1->SR = 0;
+    while (!(TIM1->SR & TIM_SR_CC4IF));
+
+    TIM1->SR = 0;
+    TIM1->DIER = TIM_DIER_CC4IE;
+    __enable_irq();
+}
+
 static void c64_interface(bool state)
 {
     if (!state)
@@ -388,6 +405,9 @@ static inline bool special_button_pressed(void)
     return (button_pressed() & SPECIAL_BTN) != 0;
 }
 
+/* MHS desktop-only escape; its retained startup intent is defined in main.c. */
+static void hos_special_restart(void);
+
 IRQ_HANDLER EXTI9_5_IRQHandler(void)
 {
     // Menu button pressed
@@ -396,8 +416,28 @@ IRQ_HANDLER EXTI9_5_IRQHandler(void)
         restart_to_menu();
     }
 
+    // SPECIAL is interrupt-enabled only while the native desktop owns the C64.
+    if ((EXTI->PR1 & EXTI_PR1_PR8) && (EXTI->IMR1 & EXTI_IMR1_IM8))
+    {
+        hos_special_restart();
+    }
+
     // C64 reset detected
     system_restart();
+}
+
+static void special_button_desktop_enable(bool enabled)
+{
+    EXTI->IMR1 &= ~EXTI_IMR1_IM8;
+    if (enabled)
+    {
+        // PB8 remains ordinary polled cartridge input in every other profile.
+        MODIFY_REG(SYSCFG->EXTICR[2], SYSCFG_EXTICR3_EXTI8, SYSCFG_EXTICR3_EXTI8_PB);
+        EXTI->RTSR1 |= EXTI_RTSR1_TR8;
+        EXTI->FTSR1 &= ~EXTI_FTSR1_TR8;
+        EXTI->PR1 = EXTI_PR1_PR8;
+        EXTI->IMR1 |= EXTI_IMR1_IM8;
+    }
 }
 
 static void menu_button_enable(void)

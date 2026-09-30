@@ -1,3 +1,4 @@
+/* Altered by Mean Hamster Software: KFF2 MPE/extended cartridge contribution. */
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
  *
@@ -224,6 +225,7 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
         case FILE_CRT:
             vic_text = "Run (VIC-II/C128 mode)";
             // fall through
+        case FILE_MPE:
         case FILE_ROM:
             select_text = "Run";
             break;

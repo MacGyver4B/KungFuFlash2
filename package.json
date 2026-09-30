@@ -1,0 +1,9 @@
+{
+  "name": "kff2-mhs-contribution",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-contribution.mjs",
+    "test": "node scripts/test-contribution.mjs"
+  }
+}
