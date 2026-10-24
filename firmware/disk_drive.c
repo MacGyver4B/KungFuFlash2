@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  * Copyright (c) 2020 Sandor Vass
+ * Copyright (c) 2026 Holger Gryska & natas666
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -20,6 +21,8 @@
  */
 
 #include "fs_drive.c"
+
+static D64_IMAGE *current_image;
 
 static inline void put_u8(u8 **ptr, u8 value)
 {
@@ -1220,6 +1223,15 @@ static u8 disk_handle_receive_byte(DISK_CHANNEL *channel)
     return CMD_NONE;
 }
 
+static bool disk_swap(D64_IMAGE *image, u32 mode)
+{
+    if (cfg_file.img.mode)
+    {
+        return d64_swap(image, mode);
+    }
+    return false;
+}
+
 static DISK_CHANNEL * disk_receive_channel(DISK_CHANNEL *channels)
 {
     u8 channel = c64_receive_byte();
@@ -1259,13 +1271,37 @@ static u8 disk_send_command(u8 cmd, DISK_CHANNEL*channels)
             break;
         }
     }
+
+    int state = 0;
     timer_start_ms(175);
 
     u8 reply;
     while (!c64_get_reply(cmd, &reply))
     {
+        u32 btn_pressed = C64_CONTROL_READ() & SPECIAL_BTN;
+        
+        if (state == 0 && btn_pressed) {
+            state = 1;  // enter special button loop
+        }
+
         if (timer_elapsed())
         {
+           if (state > 0) {
+                if (btn_pressed) {  // wait until special button released
+                    state++;
+                } 
+                else {
+                    u32 swap_mode = (state >= 4) ? 0 : 1;  // first d64 image in case of long button press
+                    if (d64_swap(current_image, swap_mode)) {
+                        disk_init_all_channels(current_image, channels);
+                    }
+                    state = (swap_mode == 0) ? -4 : -2;    // initialize loop counter for 2x or 1x LED blink
+                }
+            } 
+            else if (state < 0) {  // control LED blinking for state < 0 (LED on for state -2 or -4)
+                state++;
+            }        
+
             if (disk_last_error > DISK_STATUS_SCRATCHED &&
                 disk_last_error < DISK_STATUS_INIT)
             {
@@ -1276,6 +1312,11 @@ static u8 disk_send_command(u8 cmd, DISK_CHANNEL*channels)
 
             C64_CRT_CONTROL(led_status);
         }
+
+        if (state != 0) {
+            led_status = (state == -2 || state == -4) ? STATUS_LED_ON : STATUS_LED_OFF;
+            C64_CRT_CONTROL(led_status);
+        }
     }
 
     return reply;
@@ -1284,6 +1325,7 @@ static u8 disk_send_command(u8 cmd, DISK_CHANNEL*channels)
 static void disk_loop(void)
 {
     D64_IMAGE *image = &d64_state.image;    // Reuse memory from menu
+    current_image = image;
     DISK_CHANNEL*channels = (DISK_CHANNEL *)(crt_ram_buf + 0x200);
     DISK_CHANNEL *channel, *talk = NULL, *listen = NULL;
     memset(channels, 0, sizeof(DISK_CHANNEL) * 16);
@@ -1297,7 +1339,7 @@ static void disk_loop(void)
     {
         u8 reply = disk_send_command(cmd, channels);
         cmd = CMD_NONE;
-
+        
         switch (reply)
         {
             case REPLY_OK:

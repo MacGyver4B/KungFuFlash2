@@ -142,7 +142,8 @@ $(BUILD_DIR)/%.o: %.s
 
 $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
-	$(SZ) $@
+	@echo "\nMemory Allocation:"
+	@$(SZ) --format=SysV --radix=10 $@ | awk '/section|isr_vector|text|uninit|data|bss|flash/ {printf "%-18s %s\n", $$1, $$2}'
 
 $(BUILD_DIR)/$(TARGET).bin: $(BUILD_DIR)/$(TARGET).elf
 	@$(BIN) $< $@

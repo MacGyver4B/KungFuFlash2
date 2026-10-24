@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
  * Copyright (c) 2020 Sandor Vass
+ * Copyright (c) 2026 Holger Gryska & natas666
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -23,6 +24,14 @@
  * Original source (C) Covert Bitops
  * (C)2003/2009 by iAN CooG/HokutoForce^TWT^HVSC
  */
+
+ 	
+#define MAX_SWAP_ENTRIES 16
+#define SWAP_ENTRY_LEN   128
+			
+static char swap_list[MAX_SWAP_ENTRIES][SWAP_ENTRY_LEN];
+static u8 swap_index = 0;
+static u8 swap_count = 0;
 
 static inline bool d64_sync(D64_IMAGE *image)
 {
@@ -975,4 +984,94 @@ static bool d64_open(D64_IMAGE *image, const char *filename)
     }
 
     return d64_read_header(image);
+}
+
+static bool d64_has_valid_extension(const char *list_entry, u32 len)
+{
+    if (len < 4 || len >= SWAP_ENTRY_LEN - 1) {
+        return false;
+    }
+    return (list_entry[len-4] == '.') &&
+           (list_entry[len-3] == 'D' || list_entry[len-3] == 'd') &&
+           (list_entry[len-2] == '6') &&
+           (list_entry[len-1] == '4');
+}
+
+static bool d64_load_swap_list(const char *file_name)
+{
+    FIL file;
+    swap_count = 0;
+
+    if (!file_open(&file, file_name, FA_READ)) {
+        return false;
+    }
+    u32 len = file_read(&file, dat_buf, sizeof(dat_buf));
+
+    u32 pos_buf = 0;
+    u32 pos_line = 0;
+    bool line_has_content = false;
+    
+    while (swap_count < MAX_SWAP_ENTRIES && pos_buf < len) {
+        char c = dat_buf[pos_buf++];
+        if (c == '\r' || c == '\n') {
+            if (line_has_content) {
+                if (d64_has_valid_extension(swap_list[swap_count], pos_line)) {
+                    swap_list[swap_count][pos_line] = 0;
+                    swap_count++;
+                }
+                pos_line = 0;
+                line_has_content = false;
+            }
+            continue;
+        }
+
+        if (pos_line < SWAP_ENTRY_LEN - 1) {
+            swap_list[swap_count][pos_line++] = c;
+        }
+        line_has_content = true;
+    }
+    if (line_has_content && swap_count < MAX_SWAP_ENTRIES    // terminate last list entry without \r\n
+        && d64_has_valid_extension(swap_list[swap_count], pos_line)) {
+        swap_list[swap_count][pos_line] = 0;
+        swap_count++;
+    }
+
+    file_close(&file);
+    swap_index = 0;
+    return swap_count > 0;
+}
+
+static void d64_save_swap_list(const char *file_name)
+{
+    FIL file;
+    bool file_exists = false;
+    
+    file_open(&file, "autoswap.lst", FA_WRITE|FA_CREATE_ALWAYS);
+        
+    for (int i = 0; i < swap_count; i++) {
+        if (strcmp(swap_list[i], file_name) == 0) { file_exists = true; }
+        file_write(&file, swap_list[i], strlen(swap_list[i]));
+        file_write(&file, "\r\n", 2);
+    }
+    if (!file_exists) {
+        file_write(&file, (void*)file_name, strlen(file_name));
+    }
+    file_close(&file);
+}
+
+static bool d64_swap(D64_IMAGE *image, bool mode)
+{
+    if (mode == 0) {              // first image
+        if (swap_index != 0) {
+            swap_index = 0;
+        } else { return false; }
+    }
+    else {                        // next image
+        if (swap_count > 1) {
+            swap_index = (swap_index + 1) % swap_count;
+        } else { return false; }
+    }
+
+    d64_close(image);
+    return d64_open(image, swap_list[swap_index]);
 }

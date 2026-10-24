@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska & natas666
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -707,8 +708,33 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
         }
         break;
 
+        case FILE_LST:
+        {
+            if (flags & SELECT_FLAG_VIC)
+            {
+                cfg_file.boot_type = CFG_TXT;
+                return CMD_WAIT_SYNC;
+            }
+
+            if (!d64_load_swap_list(file_name))
+            {
+                return handle_unsupported(file_name);
+            }
+            file_name = swap_list[0];
+            strcpy(cfg_file.file, file_name);
+        }
+        // fall through
+			        
         case FILE_D64:
         {
+            if (flags & SELECT_FLAG_VIC)
+            {
+                c64_interface(false);  // disable timer IRQ for SD writing
+                d64_load_swap_list("autoswap.lst");
+                d64_save_swap_list(file_name);
+                restart_to_menu();
+            }
+
             if (flags & SELECT_FLAG_MOUNT)
             {
                 cfg_file.img.mode = DISK_MODE_D64;
@@ -766,6 +792,7 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             strcpy(cfg_file.reu.file, file_name);
             cfg_file.file[0] = 0;
 
+            c64_interface(false);  // disable timer IRQ for SD writing
             save_cfg();
             delay_ms(500);
             restart_to_menu();

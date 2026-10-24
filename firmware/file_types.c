@@ -157,6 +157,10 @@ static u8 get_file_type(FILINFO *info)
         {
             return FILE_TXT;
         }
+        else if (compare_extension(filename, "LST"))
+        {
+            return FILE_LST;
+        }       
         else if (compare_extension(filename, "UPD"))
         {
             if (info->fsize == UPD_FILE_SIZE)

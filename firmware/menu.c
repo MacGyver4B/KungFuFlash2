@@ -244,9 +244,16 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
             select_text = "Load";
             break;
 
+        case FILE_LST:
+            select_text = "Open";
+            mount_text = "Mount";
+            vic_text = "View";
+            break;
+            
         case FILE_D64:
             select_text = "Open";
             mount_text = "Mount";
+            vic_text = "Add to autoswap.lst";
             break;
 
         case FILE_D64_STAR:
@@ -263,7 +270,7 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
             // fall through
         case FILE_T64:
         case FILE_TXT:
-            select_text = "Open";
+            select_text = "View";
             break;
         case FILE_REU:
             select_text = "Load";
@@ -276,13 +283,13 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
 
     OPTIONS_STATE *options = build_options(title, file_name);
     options_add_select(options, select_text, SELECT_FLAG_ACCEPT, element_no);
-    if (vic_text)
-    {
-        options_add_select(options, vic_text, SELECT_FLAG_VIC, element_no);
-    }
     if (mount_text)
     {
         options_add_select(options, mount_text, SELECT_FLAG_MOUNT, element_no);
+    }
+    if (vic_text)
+    {
+        options_add_select(options, vic_text, SELECT_FLAG_VIC, element_no);
     }
     if (delete_option)
     {

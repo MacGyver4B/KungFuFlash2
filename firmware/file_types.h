@@ -169,6 +169,7 @@ typedef enum
     FILE_ROM,
     FILE_TXT,
 	FILE_REU,
+    FILE_LST,
 
     FILE_UPD        = 0xfe,
     FILE_UNKNOWN
