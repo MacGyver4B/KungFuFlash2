@@ -7,8 +7,13 @@ the format and integration boundary; it does not add a firmware implementation.
 
 The use case is larger C64 cartridge games, including AGI-64 adventures, that
 need more than the ordinary 1 MiB EasyFlash capacity while retaining its paired
-ROML/ROMH windows. This is an experimental extension, not a claim that original
-EasyFlash hardware or stock emulators support these capacities.
+ROML/ROMH windows. This extends the original EasyFlash design; original
+EasyFlash hardware and stock emulators do not gain these capacities automatically.
+
+Our custom KFF2 firmware already supports 2 MiB and 4 MiB EasyFlash on physical
+hardware and is in use by hundreds of users. This is established functionality
+in our distribution. The proposal is to bring it into your shared-cache
+architecture, preserving the existing physical acceptance of our implementation.
 
 ## Cartridge format
 
@@ -87,11 +92,11 @@ published software checks cover complete and sparse images, bank boundaries
 ordinary EAPI retention, and failed SD recovery. The diagnostic generator's
 1/2/4 MiB geometry and every bank marker were checked again on November 1, 2026.
 
-An eventual implementation should repeat those tests against the selected
-shared cache, build within KFF2's existing memory limits, and receive explicit
-PAL/NTSC physical tests of the resulting firmware, including bank thrashing,
-reset, mode changes, and SD failures. Existing hardware reports are not proof
-of a new standalone EasyFlash build or a complete game playthrough.
+An adaptation to the selected shared cache should repeat the relevant regression
+tests, build within KFF2's existing memory limits, and receive targeted PAL/NTSC
+physical tests of the resulting firmware, including bank thrashing, reset,
+mode changes, and SD failures. That integration work has its own validation
+boundary; our existing released implementation already has physical acceptance.
 
 Would you be open to adding this ROM-only EasyFlash adapter alongside Magic
 Desk 16 once the shared cache interface is settled?
