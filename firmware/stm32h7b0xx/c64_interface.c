@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
+ * Copyright (c) 2026 Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -19,6 +20,9 @@
  */
 
 #include "c64_interface.h"
+
+// Save current C64 bus handler
+static u32 c64_hold_handler;
 
 /******************************************************************************
 * C64 address bus on PE0-PE15
@@ -249,6 +253,74 @@ static void c64_interface_enable_no_config(void)
     TIM1->SR = 0;
     TIM1->DIER = TIM_DIER_CC3IE;
     __enable_irq();
+}
+
+static void c64_dma_interface_enable_no_config(void)
+{
+    __disable_irq();
+    TIM1->DIER = 0;
+    TIM1->SR = 0;
+    while (!(TIM1->SR & TIM_SR_CC4IF));
+
+    TIM1->SR = 0;
+    TIM1->DIER = TIM_DIER_CC4IE;
+    __enable_irq();
+}
+
+/******************************************************************************
+* Clear the C64 RAM before the C64 is started
+*
+* A C64 reset does not clear the RAM - the KERNAL only fixes up the pointers -
+* so a game that keeps its state in RAM carries on where it was instead of
+* starting over.
+*
+* The RAM is written through the DMA line, the same way the REU writes to the
+* C64, while the C64 is still held in reset.  It takes about 70 ms and fills
+* the RAM with $00
+*
+* $d000-$dfff is left alone: a write there goes to the I/O chips, not to RAM.
+******************************************************************************/
+static volatile u32  clear_ram_addr;
+
+// Set just before the C64 is started, by whoever wants the RAM wiped.  The
+// menu goes through the same function and must not wipe anything
+static bool clear_ram_on_start;
+
+FORCE_INLINE void clear_ram_dma_bus_handler(void)
+{
+    u32 addr = clear_ram_addr;
+
+    C64_ADDR_WRITE(addr);
+    C64_CONTROL_WRITE(C64_WRITE_LOW);
+    C64_DATA_WRITE(0x00);
+
+    if (++addr == 0xd000)
+    {
+        addr = 0xe000;      // Skip I/O area
+    }
+    clear_ram_addr = addr;
+
+    C64_DMA_WRITE_END();
+
+    if (addr > 0xffff)
+    {
+        C64_HANDLER_ENABLE();
+        C64_INSTALL_HANDLER(c64_hold_handler);  // Restore old C64 bus handler
+        C64_CRT_CONTROL(C64_DMA_HIGH);
+    }
+}
+
+C64_DMA_BUS_HANDLER(clear_ram)
+
+static void c64_clear_ram(void)
+{
+    c64_hold_handler = C64_HANDLER;
+
+    clear_ram_addr = 0x0000;
+
+    C64_INSTALL_HANDLER(clear_ram_dma_handler);
+    C64_DMA_HANDLER_ENABLE();
+    C64_CRT_CONTROL(C64_DMA_LOW);
 }
 
 static void c64_interface(bool state)

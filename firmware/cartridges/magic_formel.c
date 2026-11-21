@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2019-2025 Kim Jørgensen and Holger Gryska
+ * Copyright (c) 2025 Holger Gryska
+ * Based on the cartridge handlers by Kim J├╕rgensen
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -148,7 +149,7 @@ static void mf_init(void)
     mf_MC6821_CRB = 0;
     mf_MC6821_DDRB = 0;
     mf_MC6821_DDRB = 0;
-    crt_rom_ptr = crt_buf + 0x2000 - 0xe000;                        // KFF2 stores ROMH in 16k banks with 8k offset - C64 address offset
+    crt_rom_ptr = (u8*)((uintptr_t)crt_buf + 0x2000 - 0xe000);      // KFF2 stores ROMH in 16k banks with 8k offset - C64 address offset
     C64_CRT_CONTROL(STATUS_LED_OFF|C64_NMI_LOW|CRT_PORT_ULTIMAX);
 }
 

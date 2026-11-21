@@ -59,6 +59,8 @@ int main(void)
     }
     
     autoload_reu();
+	// Copy RAM buffer to crt_buf to free up dat_buf for KFF
+    crt_sram_copy();
 
     if (!auto_boot() || no_autostart_prg())
     {
@@ -104,6 +106,12 @@ int main(void)
     dbg("In main loop...");
     while (true)
     {
+        // Read cartridge bank from SD card if C64 is waiting for one
+        crt_swap_service();
+
+        // Save EEPROM content if CRT has written it
+        eeprom_service();
+
         // Forward data from USB to C64
         if (usb_gotc() && ef3_can_putc())
         {

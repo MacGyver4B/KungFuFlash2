@@ -39,6 +39,9 @@ static u32 phi2_vic_start;
 static u32 phi2_vic_delay;
 static u32 phi2_vic_end;
 
+#include "crt_swap.c"
+#include "crt_mem.c"
+
 // Ordered by cartridge id
 #include "crt_normal.c"
 #include "action_replay_4x.c"

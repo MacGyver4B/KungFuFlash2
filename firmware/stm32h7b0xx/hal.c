@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska, Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -26,6 +27,8 @@
 #include "usb.c"
 #include "usart.c"
 #include "flash.c"
+
+static bool power_on_reset;
 
 /******************************************************************************
 * Enable caches and the APB4 peripheral clock
@@ -241,6 +244,30 @@ static void dwt_cyccnt_config(void)
     DWT->CTRL |= DWT_CTRL_CYCCNTENA_Msk;
 }
 
+/******************************************************************************
+* Microsecond timer
+*
+* TIM2 counts 280 MHz timer clock divided by 280 with no interrupt. 
+* Unlike SysTick and debug cycle counter, nothing else uses it. It can time
+* events that last across C64 bus handler calls and wraps after 71 minutes
+******************************************************************************/
+static inline u32 us_timer(void)
+{
+    return TIM2->CNT;
+}
+
+static void us_timer_config(void)
+{
+    RCC->APB1LENR |= RCC_APB1LENR_TIM2EN;
+    (void)RCC->APB1LENR;
+
+    TIM2->CR1 = 0;
+    TIM2->PSC = 280 - 1;
+    TIM2->ARR = 0xffffffff;
+    TIM2->EGR = TIM_EGR_UG;     // load prescaler
+    TIM2->CR1 = TIM_CR1_CEN;
+}
+
 /*****************************************************************************/
 NO_RETURN system_restart(void)
 {
@@ -265,18 +292,27 @@ NO_RETURN restart_to_menu(void)
     system_restart();
 }
 
+/******************************************************************************
+* Detect Power-on-Reset
+******************************************************************************/
+static inline bool kff_por_reset(void)
+{
+    uint32_t res = RCC->RSR;
+    // Clear all reset flags to prepare for the next reset
+    RCC->RSR |= RCC_RSR_RMVF;
+    return (res & RCC_RSR_PORRSTF);
+}
+
 /*****************************************************************************/
 static void configure_system(void)
 {
-//    uint32_t res = RCC->RSR;
-    // Clear all reset flags to prepare for the next reset
-//    RCC->RSR |= RCC_RSR_RMVF;
-    
     sys_init();
     sysclk_config();
     fpu_config();
     dwt_cyccnt_config();
     systick_config();
+    us_timer_config();
+    power_on_reset = kff_por_reset();
 
     // Enable GPIOA, GPIOB, GPIOC, GPIOD, and GPIOE clock
     RCC->AHB4ENR |= RCC_AHB4ENR_GPIOAEN|RCC_AHB4ENR_GPIOBEN|
@@ -287,18 +323,4 @@ static void configure_system(void)
     usb_config();
     usart_config();
     c64_interface_config();
-    
-//    return res;
-}
-
-/******************************************************************************
-* Detect Power-on-Reset
-******************************************************************************/
-static bool kff_por_reset(void)
-{
-    uint32_t res = RCC->RSR;
-    // Clear all reset flags to prepare for the next reset
-    RCC->RSR |= RCC_RSR_RMVF;
-    return (res & RCC_RSR_PORRSTF);
-}
-        
+}        

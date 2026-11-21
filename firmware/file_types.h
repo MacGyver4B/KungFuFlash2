@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -100,6 +101,15 @@ typedef enum
     CRT_TURTLE_GRAPHICS_II,
 	CRT_FREEZE_FRAME_MK2,
     CRT_PARTNER_64,
+    CRT_HYPER_BASIC,
+    CRT_UNIVERSAL_CARTRIDGE_1,
+    CRT_UNIVERSAL_CARTRIDGE_1_5,
+    CRT_UNIVERSAL_CARTRIDGE_2,
+    CRT_BMP_DATA_TURBO_2000,
+    CRT_PROFIDOS_V1,
+    CRT_MAGIC_DESK_16,
+    CRT_MEGABYTER,
+    CRT_MAGIC_DESK_PLUS,
 
     // KFF specific extensions
     CRT_DESTEST_SWITCH = 0x6000,
@@ -118,7 +128,8 @@ typedef enum
 {
     CRT_CHIP_ROM = 0x00,
     CRT_CHIP_RAM,
-    CRT_CHIP_FLASH
+    CRT_CHIP_FLASH,
+    CRT_CHIP_EEPROM
 } CRT_CHIP_TYPE;
 
 #pragma pack(push)
@@ -187,7 +198,8 @@ typedef enum
     CFG_FLAG_DEVICE_NUM_D64_2   = 0x0040,
     CFG_FLAG_DEVICE_NUM_D64_3   = 0x0080,
 	
-	CFG_FLAG_PLA                = 0x0100
+	CFG_FLAG_PLA                = 0x0100,
+    CFG_FLAG_CLEAR_RAM          = 0x0200
 } CFG_FLAGS;
 
 #define CFG_FLAG_DEVICE_D64_POS 0x05

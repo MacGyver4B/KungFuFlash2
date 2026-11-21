@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -26,10 +27,10 @@
 #include "d64.c"
 #include "t64.c"
 #include "loader.c"
+#include "menu_options.c"
 #include "menu_sd.c"
 #include "menu_d64.c"
 #include "menu_t64.c"
-#include "menu_options.c"
 #include "menu_utilities.c"
 #include "menu_settings.c"
 
@@ -193,7 +194,7 @@ static u8 handle_unsupported_warning(const char *message, const char *file_name,
 static u8 handle_unsaved_crt(const char *file_name, void (*handle_save)(u8))
 {
     OPTIONS_STATE *options = build_options("Unsaved changes",
-                                           "How do you want to save the changes  to CRT file?");
+                                           "How do you want to save changes to");
     options_add_text_block(options, file_name);
     options_add_callback(options, handle_save, "Overwrite file", SELECT_FLAG_OVERWRITE);
     options_add_callback(options, handle_save, "New file", 0);
@@ -202,10 +203,10 @@ static u8 handle_unsaved_crt(const char *file_name, void (*handle_save)(u8))
     return handle_options();
 }
 
-static u8 handle_unsaved_reu(const char *file_name, void (*handle_save)(u8))
+static u8 handle_unsaved_image(const char *file_name, void (*handle_save)(u8))
 {
     OPTIONS_STATE *options = build_options("Unsaved changes",
-                                           "How do you want to save the changes  to REU image?");
+                                           "How do you want to save changes to");
     options_add_text_block(options, file_name);
     options_add_callback(options, handle_save, "Overwrite file", SELECT_FLAG_OVERWRITE);
     options_add_callback(options, handle_save, "New file", 0);

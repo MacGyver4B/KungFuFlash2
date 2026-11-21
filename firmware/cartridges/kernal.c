@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2019-2025 Kim Jørgensen and Holger Gryska
+ * Copyright (c) 2025 Holger Gryska
+ * Based on the cartridge handlers by Kim Jørgensen
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -48,8 +49,9 @@ FORCE_INLINE void kernal_write_handler(u32 control, u32 addr, u32 data)
 
 static void kernal_init(void)
 {
+    clear_ram_on_start = false;                                     // suppress C64 RAM zeroizing
     kernal_check = 2;                                               // enable ROM read without HIRAM detection for PLA identification
-    crt_rom_ptr = crt_buf + 0x2000 - 0xe000;                        // KFF2 stores ROMH in 16k banks with 8k offset - C64 address offset
+    crt_rom_ptr = (u8*)((uintptr_t)crt_buf + 0x2000 - 0xe000);      // KFF2 stores ROMH in 16k banks with 8k offset - C64 address offset
     GPIOE->ODR = 0;                                                 // prepare outputs on address bus as zero
     MODIFY_REG(GPIOE->OSPEEDR, 1<<14, 1<<14);                       // set address bus output speed to medium (01)
     C64_CRT_CONTROL(STATUS_LED_OFF|CRT_PORT_NONE);

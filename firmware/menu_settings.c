@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska, Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -70,6 +71,26 @@ static u8 settings_expansion_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *eleme
     }
 
     return settings_refresh(element, settings_expansion_text());
+}
+
+static const char * settings_clear_ram_text(void)
+{
+    return setting_print("Clear C64 RAM at start",
+        settings_flags & CFG_FLAG_CLEAR_RAM ? "yes" : "no");
+}
+
+static u8 settings_clear_ram_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (settings_flags & CFG_FLAG_CLEAR_RAM)
+    {
+        settings_flags &= ~CFG_FLAG_CLEAR_RAM;
+    }
+    else
+    {
+        settings_flags |= CFG_FLAG_CLEAR_RAM;
+    }
+
+    return settings_refresh(element, settings_clear_ram_text());
 }
 
 static const char * settings_autoload_reu_text(void)
@@ -187,10 +208,11 @@ static u8 handle_settings(void)
     options_add_text_block(options, cfg_file.reu.file);
     options_add_text_element(options, settings_expansion_change, settings_expansion_text());
     options_add_text_element(options, settings_autoload_reu_change, settings_autoload_reu_text());
-    options_add_text_element(options, settings_basic_change, settings_basic_text());
     options_add_text_element(options, settings_autostart_pxx_change, settings_autostart_pxx_text());
     options_add_text_element(options, settings_autostart_change, settings_autostart_text());
     options_add_text_element(options, settings_device_change, settings_device_text());
+    options_add_text_element(options, settings_basic_change, settings_basic_text());
+    options_add_text_element(options, settings_clear_ram_change, settings_clear_ram_text());
     options_add_text_element(options, settings_pla_change, settings_pla_text());
     options_add_text_element(options, settings_save, "Save");
     options_add_dir(options, "Cancel");

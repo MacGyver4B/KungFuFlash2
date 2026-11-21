@@ -76,10 +76,15 @@ static bool diag_send_result(bool saving)
         kff_init();
         c64_interface(true);
 
-        sprint(scratch_buf, "%s\r\n\r\n\r\nPhi2 offset   :\r\n\r\nPhi2 frequency:",
-            diag_header);
+        sprint(scratch_buf, "%s\r\n\r\n\r\nPhi2 offset   :\r\n\r\nPhi2 frequency:"
+            "\r\n\r\nSD card       :", diag_header);
         c64_send_message(scratch_buf);
         c64_send_text(COLOR_PURPLE, 0, 4, diag_underline);
+
+        u32 tenths = (disk_clock_khz() + 50) / 100;
+        sprint(scratch_buf, "%u.%u MHz%s", tenths / 10, tenths % 10,
+               disk_write_in_background() ? ", DMA" : "");
+        c64_send_text(COLOR_LIGHTGREEN, 16, 11, scratch_buf);
     }
     else
     {

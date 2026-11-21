@@ -21,6 +21,8 @@
 static OPTIONS_ELEMENT *elements = (OPTIONS_ELEMENT *)(scratch_buf +
                                    (sizeof(scratch_buf)/2));
 
+static char *options_filename = scratch_buf + sizeof(scratch_buf) - 256;
+
 static u8 options_dir(OPTIONS_STATE *state)
 {
     scratch_buf[0] = ' ';

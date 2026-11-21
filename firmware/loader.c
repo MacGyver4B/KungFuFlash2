@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2025 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska, Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -264,9 +265,11 @@ static s32 crt_get_offset(CRT_CHIP_HEADER *header, u16 cartridge_type)
     return offset;
 }
 
-static u8 crt_load_file(FIL *crt_file, u16 cartridge_type)
+static u8 crt_load_file(FIL *crt_file, const char *file_name, u16 cartridge_type)
 {
     memset(crt_buf, 0xff, sizeof(crt_buf));
+    crt_swap_init();
+	crt_mem_init();
     u8 banks_in_use = 0;
 
     while (!f_eof(crt_file))
@@ -277,41 +280,96 @@ static u8 crt_load_file(FIL *crt_file, u16 cartridge_type)
             err("Failed to read CRT chip header");
             return 0;
         }
+        
+        u32 img_size = header.image_size;
+        u8 bank = header.bank;
+        u8 *dst = NULL;
+        s32 rom_offset;
 
-        s32 offset = crt_get_offset(&header, cartridge_type);
-        if (offset == -1)
+        switch (header.chip_type) {
+            case CRT_CHIP_ROM:
+            case CRT_CHIP_FLASH:
+
+                rom_offset = crt_get_offset(&header, cartridge_type);
+                if (rom_offset == -1)
+                {
+                    wrn("Unsupported CRT chip bank %u at $%x. Size %u",
+                        bank, header.start_address, img_size);
+                    return 0;
+                }
+
+                u32 pos = f_tell(crt_file);
+                crt_swap_note_bank(bank, header.start_address, img_size, pos);
+
+                if (bank >= 64)
+                {
+                    wrn("No room for CRT chip bank %u at $%x",
+                        bank, header.start_address);
+
+                    // Skip image bank
+                    if (!file_seek(crt_file, pos + img_size))
+                    {
+                        err("Failed to skip CRT chip image. Bank %u at $%x",
+                            header.bank, header.start_address);
+                        return 0;
+                    }
+                    continue;
+                }
+
+                if (banks_in_use <= bank)
+                {
+                    banks_in_use = bank + 1;
+                }
+                
+                dst = crt_buf + rom_offset;
+                break;
+
+            case CRT_CHIP_RAM:
+                
+                if (sram_size + img_size <= sizeof(crt_ram_buf))
+                {
+                    
+                    dst = crt_ram_buf + sram_size;
+                }
+                else if (sram_size + img_size <= sizeof(crt_ram_buf) + sizeof(dat_buf))
+                {
+                    dst = dat_buf + (sram_size - sizeof(crt_ram_buf));
+                }
+                sram_size += img_size;
+                break;
+
+             case CRT_CHIP_EEPROM:
+
+                if (eeprom_size + img_size <= sizeof(crt_eep_buf))
+                {
+                    dst = crt_eep_buf + eeprom_size;
+                }
+                eeprom_size += img_size;
+                break;
+        }
+
+        if (!dst || file_read(crt_file, dst, img_size) != img_size)
         {
-            wrn("Unsupported CRT chip bank %u at $%x. Size %u",
-                header.bank, header.start_address, header.image_size);
+            err("Failed to read CRT chip image. Bank %u Type %u", bank, header.chip_type);
             return 0;
         }
 
-        if (header.bank >= 64)
+        // Mirror 4k ROM image
+        if (header.chip_type == CRT_CHIP_ROM && img_size <= 4*1024)
         {
-            wrn("No room for CRT chip bank %u at $%x",
-                header.bank, header.start_address);
-            continue;   // Skip image
-        }
-
-        if (banks_in_use < (header.bank + 1))
-        {
-            banks_in_use = header.bank + 1;
-        }
-
-        u8 *read_buf = crt_buf + offset;
-        if (file_read(crt_file, read_buf, header.image_size) != header.image_size)
-        {
-            err("Failed to read CRT chip image. Bank %u at $%x",
-                header.bank, header.start_address);
-            return 0;
-        }
-
-        // Mirror 4k image
-        if (header.image_size <= 4*1024)
-        {
-            memcpy(&read_buf[4*1024], read_buf, 4*1024);
+            memcpy(dst + 4*1024, dst, 4*1024);
         }
     }
+
+/*        if (cartridge_type == xxx)
+        {
+            crt_swap_setup(file_name);  // setup ROM bank caching
+        }  */
+
+/*        if (cartridge_type == xxx)
+        {
+            crt_mem_open(file_name);    // intialize SRAM and EEPROM
+        }  */
 
     return banks_in_use;
 }
@@ -716,7 +774,7 @@ static bool load_crt(void)
         CRT_HEADER header;
         if (!crt_load_header(&file, &header) ||
             !crt_is_supported(header.cartridge_type) ||
-            !(banks = crt_load_file(&file, header.cartridge_type)))
+            !(banks = crt_load_file(&file, cfg_file.file, header.cartridge_type)))
         {
             return false;
         }
@@ -900,15 +958,20 @@ static bool c64_set_mode(void)
                 break;
             }
 
-            // Check if we have the CRT image in memory
-            if (!crt_buf_is_valid() && !load_crt())
-            {
-                break;
-            }
+            // A C64 reset does not clear the RAM, so a game that keeps its
+            // state there carries on instead of starting over
+            clear_ram_on_start = (cfg_file.flags & CFG_FLAG_CLEAR_RAM) != 0;
 
             c64_wait_valid_clock();
             crt_install_handler(&cfg_file.crt);
             c64_enable();
+            
+            if (clear_ram_on_start)
+            {
+                clear_ram_on_start = false;
+                c64_clear_ram();
+            }
+
             result = true;
         }
         break;
@@ -1051,7 +1114,7 @@ static void autoload_reu(void)
     else
     {
         FIL file;    
-        if (kff_por_reset())
+        if (power_on_reset)
         {
             crt_buf_header.updated = false;
             if ((cfg_file.flags & CFG_FLAG_REU_AUTOLOAD) &&

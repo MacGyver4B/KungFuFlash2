@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2024 Kim Jørgensen
+ * Copyright (c) 2026 Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -68,11 +69,43 @@
                                    SDMMC_STA_TXUNDERR | SDMMC_STA_RXOVERR  |  \
                                    SDMMC_STA_DABORT)
 
+#define SDMMC_STA_DMA_ERROR_FLAGS (SDMMC_STA_TRX_ERROR_FLAGS | SDMMC_STA_IDMATE)
+
+// SDMMC_CK = SDMMC_CLK / (2 * divider)
+#define SDMMC_DIV_14MHZ (SDMMC_CLK / (2 * 14000000))    // 14 MHz
+#define SDMMC_DIV_HS    3                               // 46.7 MHz, high speed
+
 static u32 card_rca;
 static u8 card_type;
 static u8 card_info[36];    // CSD, CID, OCR
 
 static DSTATUS dstatus = STA_NOINIT;
+
+/******************************************************************************
+* The internal DMA of the SDMMC
+*
+* It moves the data between the card and memory by itself, so a transfer no
+* longer depends on the CPU emptying or filling the FIFO in time.  That makes
+* a higher clock possible, and writing while the C64 bus handler is running.
+*
+* It cannot reach the DTCM, where FatFs keeps its buffers.  Those go through
+* sd_dma_buf in AHB SRAM.
+*
+* When anything goes wrong it falls back a step: first to the 14 MHz clock,
+* then to moving the data with the CPU, the way it has always been done.
+******************************************************************************/
+#define SD_DMA_BUF_SECTORS  8
+#define SD_DMA_TIMEOUT_US   2000000
+
+__attribute__((__section__(".sram2.3"), __aligned__(32)))
+static u8 sd_dma_buf[SD_DMA_BUF_SECTORS * 512];
+
+static volatile bool sd_dma;
+static u32 sd_clkdiv;
+static u32 sd_dma_sta;      // SDMMC_STA after the last transfer
+static bool sd_dma_stuck;   // and it never ended
+
+static void sdmmc_speed_up(void);
 
 
 static void sdmmc_init(void)
@@ -116,8 +149,9 @@ static void sdmmc_init(void)
     // Set PLL1Q as the SDMMC clock
     MODIFY_REG(RCC->CDCCIPR, RCC_CDCCIPR_SDMMCSEL, 0);
 
-    // Enable SDMMC and reset
-    RCC->AHB2ENR |= RCC_AHB2ENR_SDMMC2EN;
+    // Enable SDMMC and reset.  The internal DMA uses the AHB SRAM
+    RCC->AHB2ENR |= RCC_AHB2ENR_SDMMC2EN|
+                    RCC_AHB2ENR_AHBSRAM1EN|RCC_AHB2ENR_AHBSRAM2EN;
     (void)RCC->AHB2ENR;
     RCC->AHB2RSTR |= RCC_AHB2RSTR_SDMMC2RST;
     (void)RCC->AHB2RSTR;
@@ -167,7 +201,12 @@ static void byte_swap(u8 *dest, u32 src)
     *dest32 = __REV(src);
 }
 
-static bool sdmmc_cmd_send(u8 idx, u32 arg, int resp_type, u32 *buf)
+#define sdmmc_cmd_send(idx, arg, resp_type, buf) \
+    sdmmc_cmd_send_flags(idx, arg, resp_type, buf, 0)
+
+// flags: SDMMC_CMD_CMDTRANS or SDMMC_CMD_CMDSTOP for the internal DMA
+static bool sdmmc_cmd_send_flags(u8 idx, u32 arg, int resp_type, u32 *buf,
+                                 u32 flags)
 {
     if (IS_ACMD(idx)) // ACMD class
     {
@@ -180,7 +219,7 @@ static bool sdmmc_cmd_send(u8 idx, u32 arg, int resp_type, u32 *buf)
 
     idx &= SDMMC_CMD_CMDINDEX;
 
-    u32 cmd = SDMMC_CMD_CPSMEN | idx;
+    u32 cmd = SDMMC_CMD_CPSMEN | idx | flags;
     if (resp_type == RESP_SHORT)
     {
         cmd |= SDMMC_CMD_WAITRESP_0;
@@ -274,6 +313,8 @@ DSTATUS disk_initialize(BYTE pdrv)
 
     card_rca = 0;
     dstatus = STA_NOINIT;
+    sd_dma = false;
+    sd_clkdiv = SDMMC_DIV_14MHZ;
     sdmmc_init();
 
     // Note: No support for card detect (SDMMC_CD)
@@ -418,6 +459,9 @@ DSTATUS disk_initialize(BYTE pdrv)
     delay_us(10);   // Wait for more than 80 cycles at 14 MHz
 
     dstatus &= ~STA_NOINIT;
+
+    // Then the internal DMA and the high speed mode, if they work
+    sdmmc_speed_up();
     return RES_OK;
 
 fail:
@@ -481,6 +525,301 @@ static bool disk_read_imp(BYTE* buf, DWORD sector, UINT count)
     return !(sta & SDMMC_STA_TRX_ERROR_FLAGS);
 }
 
+static void sdmmc_set_clock(u32 clkdiv, u32 hwfc)
+{
+    SDMMC2->CLKCR = (SDMMC2->CLKCR & ~(SDMMC_CLKCR_CLKDIV|SDMMC_CLKCR_HWFC_EN)) |
+                    clkdiv | hwfc;
+    (void)SDMMC2->CLKCR;
+    delay_us(10);   // Wait for more than 80 cycles at 14 MHz
+
+    sd_clkdiv = clkdiv;
+}
+
+// The internal DMA reaches the AXI SRAM and the AHB SRAM, not the TCMs.  It
+// moves words, so the buffer has to be word aligned
+static bool sdmmc_dma_reachable(const void *buf, u32 len)
+{
+    uintptr_t start = (uintptr_t)buf;
+    uintptr_t end = start + len;
+
+    if (start & 3)
+    {
+        return false;
+    }
+
+    return (start >= 0x24000000 && end <= 0x24100000) ||    // AXI SRAM
+           (start >= 0x30000000 && end <= 0x30020000);      // AHB SRAM
+}
+
+// One command with a data transfer through the internal DMA, the way the ST
+// HAL and Rockbox do it.  block_size is 2^n bytes
+static bool sdmmc_dma_transfer(u8 cmd, u32 arg, u8 *buf, u32 len,
+                               u32 block_size, bool to_card)
+{
+    SDMMC2->ICR = SDMMC_ICR_DATA_FLAGS|SDMMC_ICR_IDMATEC|SDMMC_ICR_IDMABTCC;
+    SDMMC2->DLEN = len;
+    SDMMC2->DCTRL = (block_size << SDMMC_DCTRL_DBLOCKSIZE_Pos) |
+                    (to_card ? 0 : SDMMC_DCTRL_DTDIR);
+    SDMMC2->IDMABASE0 = (u32)(uintptr_t)buf;
+    SDMMC2->IDMACTRL = SDMMC_IDMA_IDMAEN;
+
+    // What the CPU wrote has to be in memory before the DMA reads it.  The
+    // data cache is write-through, see sys_init()
+    __DSB();
+
+    u32 resp;
+    u32 sta = 0;
+    sd_dma_stuck = false;
+    if (sdmmc_cmd_send_flags(cmd, arg, RESP_SHORT, &resp, SDMMC_CMD_CMDTRANS) &&
+        !(resp & 0xc0580000))
+    {
+        // The data timeout of the SDMMC ends the wait if the card does not
+        // answer.  This one is for anything else
+        u32 start = us_timer();
+        do
+        {
+            sta = SDMMC2->STA;
+        }
+        while (!(sta & (SDMMC_STA_DATAEND|SDMMC_STA_DMA_ERROR_FLAGS)) &&
+               us_timer() - start < SD_DMA_TIMEOUT_US);
+
+        sd_dma_stuck = !(sta & (SDMMC_STA_DATAEND|SDMMC_STA_DMA_ERROR_FLAGS));
+    }
+
+    sd_dma_sta = sta;
+    bool result = (sta & SDMMC_STA_DATAEND) &&
+                  !(sta & SDMMC_STA_DMA_ERROR_FLAGS);
+
+    // Stop a multi block transfer, or anything that went wrong.  This also
+    // stops the data path and the DMA
+    if (!result || cmd == 18 || cmd == 25)
+    {
+        sdmmc_cmd_send_flags(12, 0, RESP_SHORT, &resp, SDMMC_CMD_CMDSTOP);
+    }
+
+    SDMMC2->IDMACTRL = 0;
+    SDMMC2->DCTRL = 0;
+    SDMMC2->ICR = SDMMC_ICR_DATA_FLAGS|SDMMC_ICR_IDMATEC|SDMMC_ICR_IDMABTCC;
+
+    if (!to_card)
+    {
+        // The data went past the data cache.  This also drops what a
+        // speculative read may have brought in during the transfer
+        SCB_InvalidateDCache_by_Addr(buf, len);
+    }
+
+    if (!result)
+    {
+        wrn("%s cmd %u SDMMC_STA: %08x", __func__, cmd, sta);
+    }
+
+    return result;
+}
+
+static bool disk_read_dma(BYTE* buf, DWORD sector, UINT count)
+{
+    if (sdmmc_dma_reachable(buf, 512 * count))
+    {
+        return sdmmc_dma_transfer((count > 1) ? 18 : 17, sector, buf,
+                                  512 * count, 9, false);
+    }
+
+    // A piece at a time through sd_dma_buf
+    for (bool first = true; count; first = false)
+    {
+        UINT pieces = count < SD_DMA_BUF_SECTORS ? count : SD_DMA_BUF_SECTORS;
+        if ((!first && !sdmmc_check_ready()) ||
+            !sdmmc_dma_transfer((pieces > 1) ? 18 : 17, sector, sd_dma_buf,
+                                512 * pieces, 9, false))
+        {
+            return false;
+        }
+
+        memcpy(buf, sd_dma_buf, 512 * pieces);
+        buf += 512 * pieces;
+        sector += (card_type & CT_BLOCK) ? pieces : 512 * pieces;
+        count -= pieces;
+    }
+
+    return true;
+}
+
+static bool sdmmc_dma_write(const BYTE* buf, DWORD sector, UINT count)
+{
+    u8 cmd = 24;    // Single block write
+    if (count > 1)  // Multiple block write
+    {
+        u32 resp;
+        cmd = (card_type & CT_SDC) ? ACMD(23) : 23;
+        if (!sdmmc_cmd_send(cmd, count, RESP_SHORT, &resp) || (resp & 0xC0580000))
+        {
+            return false;
+        }
+
+        cmd = 25;
+    }
+
+    return sdmmc_dma_transfer(cmd, sector, (u8 *)buf, 512 * count, 9, true);
+}
+
+static bool disk_write_dma(const BYTE* buf, DWORD sector, UINT count)
+{
+    if (sdmmc_dma_reachable(buf, 512 * count))
+    {
+        return sdmmc_dma_write(buf, sector, count);
+    }
+
+    // A piece at a time through sd_dma_buf
+    for (bool first = true; count; first = false)
+    {
+        UINT pieces = count < SD_DMA_BUF_SECTORS ? count : SD_DMA_BUF_SECTORS;
+        memcpy(sd_dma_buf, buf, 512 * pieces);
+        if ((!first && !sdmmc_check_ready()) ||
+            !sdmmc_dma_write(sd_dma_buf, sector, pieces))
+        {
+            return false;
+        }
+
+        buf += 512 * pieces;
+        sector += (card_type & CT_BLOCK) ? pieces : 512 * pieces;
+        count -= pieces;
+    }
+
+    return true;
+}
+
+// Something went wrong with the faster ways.  Fall back a step, for as long as
+// the card is in: the 14 MHz clock first, then the CPU moving the data, the way
+// it has always been done.  False when there is nothing to fall back to
+static bool sdmmc_fall_back(void)
+{
+    if (!sd_dma)
+    {
+        return false;
+    }
+
+    if ((sd_dma_sta & SDMMC_STA_IDMATE) || sd_dma_stuck)
+    {
+        wrn("SD card: no more DMA");
+        sd_dma = false;
+        sdmmc_set_clock(SDMMC_DIV_14MHZ, 0);
+    }
+    else if (sd_clkdiv != SDMMC_DIV_14MHZ)
+    {
+        wrn("SD card: back to 14 MHz");
+        sdmmc_set_clock(SDMMC_DIV_14MHZ, SDMMC_CLKCR_HWFC_EN);
+    }
+    else
+    {
+        return false;
+    }
+
+    sd_dma_sta = 0;
+    sd_dma_stuck = false;
+    return true;
+}
+
+// FNV-1a of sd_dma_buf
+static u32 sdmmc_dma_buf_hash(void)
+{
+    u32 hash = 2166136261U;
+    for (u32 i=0; i<sizeof(sd_dma_buf); i++)
+    {
+        hash = (hash ^ sd_dma_buf[i]) * 16777619U;
+    }
+
+    return hash;
+}
+
+// Read the first sectors of the card with the internal DMA, into a buffer
+// whose old content is in the data cache, and compare with what the CPU read
+static bool sdmmc_dma_check(u32 reference)
+{
+    memset(sd_dma_buf, 0xa5, sizeof(sd_dma_buf));
+    if (sdmmc_dma_buf_hash() == reference)
+    {
+        return false;
+    }
+
+    return sdmmc_check_ready() &&
+           disk_read_dma(sd_dma_buf, 0, SD_DMA_BUF_SECTORS) &&
+           sdmmc_dma_buf_hash() == reference;
+}
+
+// Switch the card to high speed and the clock to 46.7 MHz.  Every SDHC card
+// can do it, and most SD cards since version 1.10 of the standard
+static bool sdmmc_high_speed(void)
+{
+    // Command class 10 (switch) in the CSD
+    if (!(card_type & CT_SDC) || !(card_info[4] & 0x40))
+    {
+        return false;
+    }
+
+    // CMD6 sends a 64 byte status.  Function 1 of group 1 is high speed:
+    // first ask if the card has it, then switch
+    const u8 *status = sd_dma_buf;
+    if (!sdmmc_check_ready() ||
+        !sdmmc_dma_transfer(6, 0x00fffff1, sd_dma_buf, 64, 6, false) ||
+        !(status[13] & 0x02))
+    {
+        return false;
+    }
+
+    if (!sdmmc_check_ready() ||
+        !sdmmc_dma_transfer(6, 0x80fffff1, sd_dma_buf, 64, 6, false) ||
+        (status[16] & 0x0f) != 1)
+    {
+        return false;
+    }
+
+    // The card has switched 8 clocks after the status
+    sdmmc_set_clock(SDMMC_DIV_HS, SDMMC_CLKCR_HWFC_EN);
+    return true;
+}
+
+// The card runs at 14 MHz with the CPU moving the data.  Now the internal DMA
+// and then the high speed mode: each step has to read exactly what the CPU
+// read, or things stay as they were
+static void sdmmc_speed_up(void)
+{
+    if (!sdmmc_check_ready() ||
+        !disk_read_imp(sd_dma_buf, 0, SD_DMA_BUF_SECTORS))
+    {
+        return;
+    }
+    u32 reference = sdmmc_dma_buf_hash();
+
+    sd_dma = true;
+    sdmmc_set_clock(SDMMC_DIV_14MHZ, SDMMC_CLKCR_HWFC_EN);
+    if (!sdmmc_dma_check(reference))
+    {
+        wrn("SD card: no DMA");
+        sd_dma = false;
+        sdmmc_set_clock(SDMMC_DIV_14MHZ, 0);
+        return;
+    }
+
+    if (sdmmc_high_speed() && !sdmmc_dma_check(reference))
+    {
+        wrn("SD card: no high speed");
+        sdmmc_set_clock(SDMMC_DIV_14MHZ, SDMMC_CLKCR_HWFC_EN);
+    }
+
+    log_print("SD card: %u kHz, DMA\n", SDMMC_CLK / (2000 * sd_clkdiv));
+}
+
+// The C64 does not have to be stopped for the SD card to be written
+static inline bool disk_write_in_background(void)
+{
+    return sd_dma;
+}
+
+static u32 disk_clock_khz(void)
+{
+    return SDMMC_CLK / (2000 * sd_clkdiv);
+}
+
 DRESULT disk_read(BYTE pdrv, BYTE* buf, DWORD sector, UINT count)
 {
     led_toggle();
@@ -505,10 +844,27 @@ DRESULT disk_read(BYTE pdrv, BYTE* buf, DWORD sector, UINT count)
     {
         if (!sdmmc_check_ready())
         {
+            // At high speed the commands may not get through either
+            if (sdmmc_fall_back())
+            {
+                continue;
+            }
+
             return RES_ERROR;
         }
 
-        result = disk_read_imp(buf, sector, count);
+        if (sd_dma)
+        {
+            result = disk_read_dma(buf, sector, count);
+            if (!result)
+            {
+                sdmmc_fall_back();
+            }
+        }
+        else
+        {
+            result = disk_read_imp(buf, sector, count);
+        }
     }
 
     return result ? RES_OK : RES_ERROR;
@@ -608,21 +964,39 @@ DRESULT disk_write(BYTE pdrv, const BYTE* buf, DWORD sector, UINT count)
         sector *= 512;
     }
 
-    if (c64_interface_active())
-    {
-        err("%s C64 interface active", __func__);
-        return RES_ERROR;
-    }
-
     bool result = false;
     for (u32 retry=0; retry<3 && !result; retry++)
     {
-        if (!sdmmc_check_ready())
+        // Only the internal DMA can write while the C64 is running
+        if (!sd_dma && c64_interface_active())
         {
+            err("%s C64 interface active", __func__);
             return RES_ERROR;
         }
 
-        result = disk_write_imp(buf, sector, count);
+        if (!sdmmc_check_ready())
+        {
+            // At high speed the commands may not get through either
+            if (sdmmc_fall_back())
+            {
+                continue;
+            }
+
+            return RES_ERROR;
+        }
+
+        if (sd_dma)
+        {
+            result = disk_write_dma(buf, sector, count);
+            if (!result)
+            {
+                sdmmc_fall_back();
+            }
+        }
+        else
+        {
+            result = disk_write_imp(buf, sector, count);
+        }
     }
 
     return result ? RES_OK : RES_ERROR;

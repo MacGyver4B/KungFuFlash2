@@ -1,5 +1,6 @@
 /*
  * Copyright (c) 2019-2026 Kim Jørgensen
+ * Copyright (c) 2026 Holger Gryska, Lroby74 & Claude Opus 5.0 Code
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -105,6 +106,30 @@ static bool file_seek(FIL *file, FSIZE_t offset)
 
     led_on();
     return res == FR_OK;
+}
+
+// The first sector of a file that is in one piece on the SD card, so it can be
+// read past FatFs.  0 when it is not in one piece
+static LBA_t file_contiguous_sector(FIL *file)
+{
+    FATFS *fs = file->obj.fs;
+    DWORD cluster = file->obj.sclust;
+    DWORD cluster_size = (DWORD)fs->csize * 512;
+    DWORD clusters = (file->obj.objsize + cluster_size - 1) / cluster_size;
+
+    LBA_t sector = cluster ? clst2sect(fs, cluster) : 0;
+    for (DWORD i=1; i<clusters && sector; i++)
+    {
+        DWORD next = get_fat(&file->obj, cluster);
+        if (next != cluster + 1)
+        {
+            sector = 0;
+        }
+        cluster = next;
+    }
+
+    led_on();
+    return sector;
 }
 
 static u32 file_write(FIL *file, void *buffer, size_t bytes)

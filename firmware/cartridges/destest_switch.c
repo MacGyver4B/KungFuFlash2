@@ -1,5 +1,6 @@
 /*
- * Copyright (c) 2019-2024 Kim Jørgensen and Holger Gryska
+ * Copyright (c) 2025 Holger Gryska
+ * Based on the cartridge handlers by Kim Jørgensen
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages

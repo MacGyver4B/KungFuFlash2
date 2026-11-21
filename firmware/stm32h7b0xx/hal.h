@@ -48,3 +48,5 @@ static void timer_start_us(u32 us);
 static void timer_start_ms(u32 ms);
 static void timer_reset(void);
 static bool timer_elapsed(void);
+
+static u32  us_timer(void);

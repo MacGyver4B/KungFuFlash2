@@ -220,44 +220,53 @@ static bool sd_generate_new_filename(char *filename, char *file_extension)
     return false;
 }
 
-static void sd_handle_save_updated_crt(u8 flags)
+static u8 save_updated_file(u8 flags, char *filename, char *ext, bool (*write_fn)(FIL *))
 {
-    sd_send_prg_message("Saving CRT file.");
-    if (!load_cfg())
-    {
-        restart_to_menu();
-    }
+    sd_send_prg_message("Saving updated image.");
 
     if (!(flags & SELECT_FLAG_OVERWRITE))
     {
-        bool file_exists = true;
-        while (file_exists)
+        FILINFO file_info;
+        do
         {
-            if (!sd_generate_new_filename(cfg_file.file, "crt"))
+            if (!sd_generate_new_filename(filename, ext))
             {
                 if (!load_cfg())
                 {
                     restart_to_menu();
                 }
-                sd_send_warning_restart("Failed to generate new filename for",
-                                        cfg_file.file);
+                sd_send_warning_restart("Failed to generate new filename for", filename);
             }
-
-            FILINFO file_info;
-            file_exists = file_stat(cfg_file.file, &file_info);
         }
+        while (file_stat(filename, &file_info));
     }
 
-    u8 banks = 0;
     FIL file;
-    if (!file_open(&file, cfg_file.file, FA_WRITE|FA_CREATE_ALWAYS) ||
-        !crt_write_header(&file, CRT_EASYFLASH, 1, 0, "EASYFLASH") ||
-        !(banks = crt_write_file(&file)))
+    u8 res = 0;
+    if (!file_open(&file, filename, FA_WRITE | FA_CREATE_ALWAYS) ||
+        !(res = write_fn(&file)))
     {
-        sd_send_warning_restart("Failed to write CRT file", cfg_file.file);
+        sd_send_warning_restart("Failed to write image", filename);
     }
     file_close(&file);
+    return res;
+}
 
+static bool write_crt_file(FIL *file)
+{
+    return (crt_write_header(file, CRT_EASYFLASH, 1, 0, "EASYFLASH") &&
+            crt_write_file(file));
+}
+
+static void sd_handle_save_updated_crt(u8 flags)
+{
+    sd_send_prg_message("Saving image.");
+    if (!load_cfg())
+    {
+        restart_to_menu();
+    }
+
+    u8 banks = save_updated_file(flags, cfg_file.file, "crt", write_crt_file);
     crt_buf_valid(banks);
     save_cfg();
     restart_to_menu();
@@ -267,38 +276,20 @@ static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
-        sd_send_prg_message("Saving REU image.");
-    
-        if (!(flags & SELECT_FLAG_OVERWRITE))
-        {
-            bool file_exists = true;
-            while (file_exists)
-            {
-                if (!sd_generate_new_filename(cfg_file.reu.file, "reu"))
-                {
-                    if (!load_cfg())
-                    {
-                        restart_to_menu();
-                    }
-                    sd_send_warning_restart("Failed to generate new filename for",
-                                            cfg_file.reu.file);
-                }
-
-                FILINFO file_info;
-                file_exists = file_stat(cfg_file.reu.file, &file_info);
-            }
-        }
-
-        FIL file;
-        if (!file_open(&file, cfg_file.reu.file, FA_WRITE|FA_CREATE_ALWAYS) ||
-            !reu_write_file(&file))
-        {
-            sd_send_warning_restart("Failed to write REU image", cfg_file.reu.file);
-        }
-        file_close(&file);
+        save_updated_file(flags, cfg_file.reu.file, "reu", reu_write_file);
     }
-    crt_buf_header.updated = false;    
+    crt_buf_header.updated = false;
     save_cfg();
+    restart_to_menu();
+}
+
+static void sd_handle_save_updated_sram(u8 flags)
+{
+    if (!(flags & SELECT_FLAG_CANCEL))
+    {
+        save_updated_file(flags, options_filename, "ram", sram_write_file);
+    }
+    sram_save_req = false;
     restart_to_menu();
 }
 
@@ -329,8 +320,8 @@ static bool sd_reu_updated(SD_STATE *state)
     FILINFO file_info;
     if (!chdir_reu() || !file_stat(cfg_file.reu.file, &file_info))
     {
-        strcpy(cfg_file.reu.file, "kff.reu\0");
-        strcpy(cfg_file.reu.path, "/\0");
+        strcpy(cfg_file.reu.file, "kff.reu");
+        strcpy(cfg_file.reu.path, "/");
         dir_change("/");
     }
     return true;
@@ -344,7 +335,14 @@ static u8 sd_handle_dir(SD_STATE *state)
     }
     if (sd_reu_updated(state))
     {
-        return handle_unsaved_reu(cfg_file.reu.file, sd_handle_save_updated_reu);
+        return handle_unsaved_image(cfg_file.reu.file, sd_handle_save_updated_reu);
+    }
+    if (sram_save_req)
+    {
+        strcpy(options_filename, cfg_file.file);
+        strcpy(options_filename + strlen(options_filename) - 3, SRAM_FILE_EXTENSION);
+
+        return handle_unsaved_image(options_filename, sd_handle_save_updated_sram);
     }
 
     sd_dir_open(state);
@@ -688,11 +686,12 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             sd_send_prg_message("Loading CRT file.");
             crt_buf_invalidate();
 
-            u8 banks = crt_load_file(&file, header.cartridge_type);
+            u8 banks = crt_load_file(&file, file_name, header.cartridge_type);
             if (!banks)
             {
                 sd_send_warning_restart("Failed to read CRT file", file_name);
             }
+            
             crt_install_eapi(header.cartridge_type);
 
             crt_buf_valid(banks);

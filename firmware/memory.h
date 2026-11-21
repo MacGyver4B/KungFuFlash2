@@ -34,13 +34,17 @@ __attribute__((__section__(".uninit")))
 static CRT_BUF_HEADER crt_buf_header;
 
 // 1024kB buffer for CRT image
-__attribute__((__section__(".sram1.1"))) static u8 crt_buf[1024*1024];
+__attribute__((__section__(".sram1.1"), __aligned__(32))) static u8 crt_buf[1024*1024];
 
 // 64kB data buffer
-__attribute__((__section__(".sram2.1"))) static u8 dat_buf[64*1024];
+__attribute__((__section__(".sram2.1"), __aligned__(32))) static u8 dat_buf[64*1024];
 
-// 32kB buffer for CRT RAM
-__attribute__((__section__(".uninit.1"))) static u8 crt_ram_buf[32*1024];
+// 32kB buffer for EEPROM
+// Remaining 32kB AXI SRAM used for DMA buffers (.sram2.3 und .sram2.4)
+__attribute__((__section__(".sram2.2"), __aligned__(32))) static u8 crt_eep_buf[32*1024];
+
+// 64kB additional data buffer for CRT RAM
+__attribute__((__section__(".uninit.1"), __aligned__(32))) static u8 crt_ram_buf[64*1024];
 
 // 16kB scratch buffer
-__attribute__((__section__(".uninit.2"))) static char scratch_buf[16*1024];
+__attribute__((__section__(".uninit.2"), __aligned__(32))) static char scratch_buf[16*1024];
