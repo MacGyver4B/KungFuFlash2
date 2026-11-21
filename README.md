@@ -4,20 +4,16 @@ Cartridge for the Commodore 64 that packs a punch.
 
 Kung Fu Flash 2 is the big brother of [Kung Fu Flash](https://codeberg.org/KimJorgensen/KungFuFlash). It has a faster microcontroller with more memory and I/O pins, allowing for additional functionality.
 
-**Currently, this project is considered experimental** and provides the same features as Kung Fu Flash, with these notable exceptions:
-
-* CRT files are loaded into RAM, not flash, making large CRT files startup faster. However, changes to EasyFlash cartridges, such as high scores or saved games, are lost if power is turned off, unless saved first by pressing the menu button
-* The cartridge detects if the C64/C128 is reset. This allows the use of an additional reset button on the C64 or the built-in reset button on the C128
-* REU emulation has been added
+**Currently, this project is considered experimental**
 
 ![Kung Fu Flash 2 Launcher](pics/launcher.jpg)
 
-Kung Fu Flash 2 can emulate different cartridge types, load PRG files and use D64 disk images.
-Just place your desired CRT, PRG or D64 files on a FAT formatted microSD card and use the built-in launcher to execute them.
+Kung Fu Flash 2 can emulate different cartridge types, load PRG files and use disk ot tape images.
+Just place your desired files and images on a FAT formatted microSD card and use the built-in launcher to execute them.
 
 ## Hardware
 
-There are three buttons on the cartridge; a reset button, a menu button for starting the launcher, and a special button that is used by the freezer cartridges.
+There are three buttons on the cartridge; a reset button, a menu button for starting the launcher, and a special button that is used e.g. by the freezer cartridges.
 
 ![Cartridge Case](pics/cartridge_case.jpg)
 
@@ -30,6 +26,7 @@ The gerber files and BOM can be found [here](https://codeberg.org/KimJorgensen/K
 
 ## Supported Cartridges
 
+Emulation of cartridge memory sizes up to 4M ROM, 128k RAM and 32k EEPROM.
 The following cartridge types are currently supported:
 
 * Generic cartridge (8k, 16k, Ultimax)
@@ -41,6 +38,7 @@ The following cartridge types are currently supported:
 * Super Games
 * Ocean type 1
 * Epyx Fastload
+* Magic Formel 1.2/2.0
 * C64 Game System, System 3
 * WarpSpeed
 * Dinamic
@@ -57,7 +55,12 @@ The following cartridge types are currently supported:
 * Pagefox
 * RGCD, Hucky
 * Drean
-* C128 Generic cartridge (external function ROM)
+* GMod2
+* Magic Desk 16
+* Magic Desk Plus
+* DesTest Max-Switch (ID 0x6000)
+* Kernal Emulation (ID 0x7000)
+* C128 Generic cartridge (ID 0x8000, external function ROM)
 * WarpSpeed 128
 
 ## Supported File Types
@@ -66,11 +69,15 @@ The following file types are currently supported:
 
 * Cartridge (CRT)
 * C64/C128 generic cartridge (ROM, BIN)
+* SRAM image for CRT (RAM)
+* EEPROM image for CRT (EEP)
 * Disk image (D64, D71, D81)
+* Disk change list (LST)
 * Tape image (T64)
 * Program (PRG, P00)
 * Firmware update (UPD)
 * Text document (TXT, NFO, 1ST)
+* REU image (REU)
 
 ## REU Emulation
 
@@ -80,6 +87,7 @@ The REU is enabled in the settings menu (F5) and active when:
 * A program is executed using the default option (RETURN)
 * A disk image or directory is mounted using "Mount" in the file options menu (SHIFT+RETURN)
 * BASIC is started via F6 (C128) or F7 (C64) in the launcher
+* Loading and saving of 1 MB REU images. Autoload can be enabled in the settings menu (F5) and the image currently loaded in memory is always displayed at the top. The REU content can be saved after pushing the menu button.
 
 The REU will not be active when emulating cartridges (CRT files)
 

@@ -65,6 +65,9 @@ static u32 phi2_vic_end;
 #include "freeze_machine.c"
 #include "pagefox.c"
 #include "rgcd.c"
+#include "magic_desk16.c"
+#include "gmod2.c"
+#include "magic_desk_plus.c"
 #include "c128_normal.c"
 #include "reu.c"
 #include "kff.c"
@@ -156,6 +159,15 @@ static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 
         case CRT_RGCD:
             return rgcd_handler;
+
+        case CRT_MAGIC_DESK_16:
+            return magic_desk16_handler;
+
+        case CRT_GMOD2:
+            return gmod2_handler;
+
+        case CRT_MAGIC_DESK_PLUS:
+             return mdp_handler;
 
         case CRT_C128_NORMAL_CARTRIDGE:
             return NTSC_OR_PAL_HANDLER(c128);
@@ -259,6 +271,18 @@ static void crt_init(CFG_CRT_HEADER *crt_header)
 
         case CRT_RGCD:
             rgcd_init(crt_header);
+            break;
+
+        case CRT_MAGIC_DESK_16:
+            magic_desk16_init();
+            break;
+
+        case CRT_MAGIC_DESK_PLUS:
+            mdp_init();
+            break;
+
+        case CRT_GMOD2:
+            gmod2_init();
             break;
 
         case CRT_DESTEST_SWITCH:

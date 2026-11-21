@@ -1,6 +1,7 @@
 /*
  * Copyright (c) 2019-2025 Kim Jørgensen
  * Copyright (c) 2026 Holger Gryska, Lroby74 & Claude Opus 5.0 Code
+
  *
  * This software is provided 'as-is', without any express or implied
  * warranty.  In no event will the authors be held liable for any damages
@@ -223,7 +224,8 @@ static s32 crt_get_offset(CRT_CHIP_HEADER *header, u16 cartridge_type)
         // Suport ROML only cartridges with more than 64 banks
         if (header->image_size <= 8*1024 &&
             (cartridge_type == CRT_FUN_PLAY_POWER_PLAY ||
-             cartridge_type == CRT_MAGIC_DESK_DOMARK_HES_AUSTRALIA))
+             cartridge_type == CRT_MAGIC_DESK_DOMARK_HES_AUSTRALIA ||
+             cartridge_type == CRT_MAGIC_DESK_PLUS))
         {
             bool odd_bank = header->bank & 1;
             header->bank >>= 1;
@@ -361,15 +363,16 @@ static u8 crt_load_file(FIL *crt_file, const char *file_name, u16 cartridge_type
         }
     }
 
-/*        if (cartridge_type == xxx)
+        if (cartridge_type == CRT_MAGIC_DESK_16)
         {
             crt_swap_setup(file_name);  // setup ROM bank caching
-        }  */
+        }
 
-/*        if (cartridge_type == xxx)
+        if (cartridge_type == CRT_GMOD2 ||
+            cartridge_type == CRT_MAGIC_DESK_PLUS)
         {
             crt_mem_open(file_name);    // intialize SRAM and EEPROM
-        }  */
+        }
 
     return banks_in_use;
 }
@@ -954,6 +957,14 @@ static bool c64_set_mode(void)
         case CFG_CRT:
         {
             if (!crt_is_supported(cfg_file.crt.type))
+            {
+                break;
+            }
+
+            // Check if we have the CRT image in memory
+            if (!load_crt() && (!crt_buf_is_valid() ||
+                 cfg_file.crt.type == CRT_GMOD2 ||
+                 cfg_file.crt.type == CRT_MAGIC_DESK_16))
             {
                 break;
             }
