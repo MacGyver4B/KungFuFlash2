@@ -144,7 +144,8 @@ static u8 get_file_type(FILINFO *info)
                 return FILE_ROM;
             }
         }
-        else if (compare_extension(filename, "REU"))
+        else if (compare_extension(filename, "REU") ||
+                 compare_extension(filename, "G64"))
         {
             if (info->fsize <= 1024*1024)
             {

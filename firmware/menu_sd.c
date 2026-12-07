@@ -276,7 +276,8 @@ static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
-        save_updated_file(flags, cfg_file.reu.file, "reu", reu_write_file);
+        save_updated_file(flags, cfg_file.reu.file,
+                          (char *)reu_image_extension(), reu_write_file);
     }
     crt_buf_header.updated = false;
     save_cfg();
@@ -320,7 +321,7 @@ static bool sd_reu_updated(SD_STATE *state)
     FILINFO file_info;
     if (!chdir_reu() || !file_stat(cfg_file.reu.file, &file_info))
     {
-        strcpy(cfg_file.reu.file, "kff.reu");
+        sprint(cfg_file.reu.file, "kff.%s", reu_image_extension());
         strcpy(cfg_file.reu.path, "/");
         dir_change("/");
     }

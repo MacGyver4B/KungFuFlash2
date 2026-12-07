@@ -1098,13 +1098,86 @@ static bool chdir_reu(void)
 
 static void reu_load_file(FIL *file)
 {
-    u16 len = file_read(file, crt_buf, sizeof(crt_buf));
+    u32 len = file_read(file, crt_buf, sizeof(crt_buf));
 	if (len != sizeof(crt_buf))
 	{
         wrn("Smaller than REU size");
 	}
     file_close(file);
     crt_buf_header.updated = false;
+}
+
+static u32 reu_get_u32(u32 offset)
+{
+    return crt_buf[offset] | (crt_buf[offset+1] << 8) |
+           (crt_buf[offset+2] << 16) | (crt_buf[offset+3] << 24);
+}
+
+// Logical length of a G64 image at the start of the REU buffer, computed from
+// the G64 header (track and speed zone tables). 0 = no valid G64 image
+static u32 reu_g64_length(void)
+{
+    if (memcmp(crt_buf, "GCR-1541", 8) != 0)
+    {
+        return 0;
+    }
+
+    u32 tracks = crt_buf[0x09];
+    u32 max_size = crt_buf[0x0a] | (crt_buf[0x0b] << 8);
+    if (!tracks || !max_size)
+    {
+        return 0;
+    }
+
+    u32 length = 0x0c + tracks * 8;     // Header, track and speed zone tables
+    for (u32 i=0; i<tracks; i++)
+    {
+        u32 end = 0;
+        u32 offset = reu_get_u32(0x0c + i*4);
+        if (offset)
+        {
+            if (offset + 2 > sizeof(crt_buf))
+            {
+                return 0;
+            }
+            end = offset + 2 + (crt_buf[offset] | (crt_buf[offset+1] << 8));
+        }
+
+        u32 speed = reu_get_u32(0x0c + tracks*4 + i*4);
+        if (speed > 3)                  // Offset to speed zone data
+        {
+            u32 speed_end = speed + (max_size + 3) / 4;
+            if (speed_end > end)
+            {
+                end = speed_end;
+            }
+        }
+
+        if (end > sizeof(crt_buf))
+        {
+            return 0;
+        }
+        if (end > length)
+        {
+            length = end;
+        }
+    }
+
+    return length;
+}
+
+// Number of bytes to write when saving the REU: the G64 length if the buffer
+// holds a G64 image, otherwise the full REU size
+static u32 reu_image_length(void)
+{
+    u32 length = reu_g64_length();
+    return length ? length : sizeof(crt_buf);
+}
+
+// File extension for a new REU image file
+static const char * reu_image_extension(void)
+{
+    return reu_g64_length() ? "g64" : "reu";
 }
 
 static inline void clear_reu_file(void)
@@ -1149,6 +1222,7 @@ static void autoload_reu(void)
 
 static bool reu_write_file(FIL *file)
 {
-    u32 len = file_write(file, crt_buf, sizeof(crt_buf));
-    return len == sizeof(crt_buf);
+    u32 length = reu_image_length();
+    u32 len = file_write(file, crt_buf, length);
+    return len == length;
 }

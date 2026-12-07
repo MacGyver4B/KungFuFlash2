@@ -733,8 +733,24 @@ static u32 disk_write_status(DISK_CHANNEL *channel, u8 status, u8 track, u8 sect
             status_text = "FILES SCRATCHED";
             break;
 
+        case DISK_STATUS_WRITE_ERROR:
+            status_text = "WRITE ERROR";
+            break;
+
+        case DISK_STATUS_NO_NAME:
+            status_text = "SYNTAX ERROR";
+            break;
+
         case DISK_STATUS_NOT_FOUND:
             status_text = "FILE NOT FOUND";
+            break;
+
+        case DISK_STATUS_MISMATCH:
+            status_text = "FILE TYPE MISMATCH";
+            break;
+
+        case DISK_STATUS_NOT_READY:
+            status_text = "DRIVE NOT READY";
             break;
 
         case DISK_STATUS_EXISTS:
@@ -789,6 +805,217 @@ static u8 disk_parse_number(char **ptr, u8 max_digits)
     }
 
     return result;
+}
+
+/******************************************************************************
+* REU commands (R-I, R-L, R-S)
+******************************************************************************/
+static char disk_reu_cwd[256];
+static CFG_FILE disk_reu_cfg;
+
+// Name after "R-L"/"R-S": optional drive number 0 and ':' are skipped
+static char * disk_reu_parse_name(char *filename)
+{
+    if (*filename == '0')
+    {
+        filename++;
+    }
+    if (*filename == ':')
+    {
+        filename++;
+    }
+
+    return filename;
+}
+
+// Store the REU image path and name in the config file. Only the REU part is
+// changed, so the current directory and the mounted image are not persisted
+static void disk_reu_save_cfg(void)
+{
+    FIL file;
+    bool valid = false;
+    if (file_open(&file, CFG_FILENAME, FA_READ))
+    {
+        valid = file_read(&file, &disk_reu_cfg, sizeof(disk_reu_cfg)) ==
+                    sizeof(disk_reu_cfg) &&
+                memcmp(CFG_SIGNATURE, disk_reu_cfg.signature,
+                       sizeof(disk_reu_cfg.signature)) == 0;
+        file_close(&file);
+    }
+
+    if (!valid)
+    {
+        memcpy(&disk_reu_cfg, &cfg_file, sizeof(disk_reu_cfg));
+    }
+    memcpy(&disk_reu_cfg.reu, &cfg_file.reu, sizeof(disk_reu_cfg.reu));
+
+    if (file_open(&file, CFG_FILENAME, FA_WRITE|FA_CREATE_ALWAYS))
+    {
+        file_write(&file, &disk_reu_cfg, sizeof(disk_reu_cfg));
+        file_close(&file);
+    }
+}
+
+// Connect the REU image to a file in the current directory
+static void disk_reu_set_image(const char *name)
+{
+    if (!dir_current(cfg_file.reu.path, sizeof(cfg_file.reu.path)))
+    {
+        strcpy(cfg_file.reu.path, "/");
+    }
+    strncpy(cfg_file.reu.file, name, sizeof(cfg_file.reu.file) - 1);
+    cfg_file.reu.file[sizeof(cfg_file.reu.file) - 1] = 0;
+}
+
+static u8 disk_reu_load(const char *name)
+{
+    FILINFO file_info;
+    if (!file_stat(name, &file_info))
+    {
+        return DISK_STATUS_NOT_FOUND;
+    }
+    if (get_file_type(&file_info) != FILE_REU)
+    {
+        return DISK_STATUS_MISMATCH;
+    }
+
+    FIL file;
+    if (!file_open(&file, name, FA_READ))
+    {
+        return DISK_STATUS_NOT_FOUND;
+    }
+
+    reu_load_file(&file);   // Closes file and clears the updated flag
+    disk_reu_set_image(name);
+    disk_reu_save_cfg();
+    return DISK_STATUS_OK;
+}
+
+static bool disk_reu_write(const char *name, u8 mode)
+{
+    FIL file;
+    if (!file_open(&file, name, mode))
+    {
+        return false;
+    }
+
+    bool result = reu_write_file(&file);
+    return file_close(&file) && result;
+}
+
+static u8 disk_reu_save(char *name)
+{
+    if (!*name)     // Write back to the connected image
+    {
+        if (!cfg_file.reu.file[0])
+        {
+            return DISK_STATUS_NO_NAME;
+        }
+
+        bool cwd_valid = dir_current(disk_reu_cwd, sizeof(disk_reu_cwd));
+        bool result = chdir_reu() &&
+                      disk_reu_write(cfg_file.reu.file, FA_WRITE|FA_CREATE_ALWAYS);
+        if (cwd_valid)
+        {
+            dir_change(disk_reu_cwd);
+        }
+
+        if (!result)
+        {
+            return DISK_STATUS_WRITE_ERROR;
+        }
+    }
+    else
+    {
+        bool overwrite = *name == '@';
+        if (overwrite)
+        {
+            name++;
+        }
+        if (!*name)
+        {
+            return DISK_STATUS_NO_NAME;
+        }
+
+        FILINFO file_info;
+        if (!overwrite && file_stat(name, &file_info))
+        {
+            return DISK_STATUS_EXISTS;
+        }
+
+        if (!disk_reu_write(name, FA_WRITE|FA_CREATE_ALWAYS))
+        {
+            return DISK_STATUS_WRITE_ERROR;
+        }
+        disk_reu_set_image(name);
+    }
+
+    crt_buf_header.updated = false;
+    disk_reu_save_cfg();
+    return DISK_STATUS_OK;
+}
+
+// Run a REU command that accesses the SD card while the C64 waits
+static u8 disk_reu_command(DISK_CHANNEL *channel, char cmd, char *name)
+{
+    if (!reu_enabled())
+    {
+        return DISK_STATUS_NOT_READY;
+    }
+    if (cmd == 'L' && !*name)
+    {
+        return DISK_STATUS_NO_NAME;
+    }
+
+    c64_send_command(CMD_WAIT_SYNC);
+    c64_interface(false);
+    disk_receive_data(channel->buf);    // Save temp data
+
+    u8 status = cmd == 'L' ? disk_reu_load(name) : disk_reu_save(name);
+
+    disk_send_data(channel->buf);       // Send temp data back
+    c64_interface_sync();
+
+    return status;
+}
+
+// R-I: 00,KFF2,<version>,<reu>,<reukb>,<dirty>,<length>,<name>
+static u32 disk_reu_info(DISK_CHANNEL *channel)
+{
+    char *buf = (char *)channel->buf;
+    sprint(buf, "00,KFF2,%s,%u,%u,%u,%u,", KFF_VER,
+           reu_enabled() ? 1 : 0, (u32)(sizeof(crt_buf) / 1024),
+           crt_buf_header.updated ? 1 : 0, reu_g64_length());
+
+    u32 len = strlen(buf);
+    const u32 max_len = 80;
+    if (cfg_file.reu.file[0])
+    {
+        const char *path = cfg_file.reu.path;
+        u32 path_len = strlen(path);
+        bool slash = path_len && path[path_len - 1] != '/';
+        if (len + path_len + slash + strlen(cfg_file.reu.file) > max_len)
+        {
+            path_len = 0;   // Name without path
+            slash = false;
+        }
+
+        for (u32 i=0; i<path_len && len<max_len; i++)
+        {
+            buf[len++] = ff_wtoupper(path[i]);
+        }
+        if (slash && len<max_len)
+        {
+            buf[len++] = '/';
+        }
+        for (const char *ptr = cfg_file.reu.file; *ptr && len<max_len; ptr++)
+        {
+            buf[len++] = ff_wtoupper(*ptr);
+        }
+        buf[len] = 0;
+    }
+
+    return len;
 }
 
 static bool disk_handle_command(DISK_CHANNEL *channel, char *filename)
@@ -868,6 +1095,25 @@ static bool disk_handle_command(DISK_CHANNEL *channel, char *filename)
         {
             status = DISK_STATUS_NOT_FOUND;
         }
+    }
+    else if (filename[0] == 'R' && filename[1] == '-' &&
+             filename[2] == 'I')    // REU info
+    {
+        u32 len = disk_reu_info(channel);
+        channel->buf[len++] = (u8)'\r';
+        channel->buf_len = len;
+        channel->buf_ptr = 0;
+        channel->buf2_ptr = 0;
+
+        disk_last_error = DISK_STATUS_OK;
+        return true;
+    }
+    else if (filename[0] == 'R' && filename[1] == '-' &&
+             (filename[2] == 'L' || filename[2] == 'S'))   // REU load/save
+    {
+        char cmd = filename[2];
+        status = disk_reu_command(channel, cmd,
+                                  disk_reu_parse_name(filename + 3));
     }
     else if (filename[0] == 'B' && filename[1] == '-' &&
              filename[2] == 'P')    // Buffer pointer

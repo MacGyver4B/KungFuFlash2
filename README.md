@@ -77,7 +77,7 @@ The following file types are currently supported:
 * Program (PRG, P00)
 * Firmware update (UPD)
 * Text document (TXT, NFO, 1ST)
-* REU image (REU)
+* REU image (REU, G64)
 
 ## REU Emulation
 
@@ -90,6 +90,29 @@ The REU is enabled in the settings menu (F5) and active when:
 * Loading and saving of 1 MB REU images. Autoload can be enabled in the settings menu (F5) and the image currently loaded in memory is always displayed at the top. The REU content can be saved after pushing the menu button.
 
 The REU will not be active when emulating cartridges (CRT files)
+
+### G64 images in the REU
+
+A G64 disk image can be loaded into the REU like a REU image. When the REU holds a G64 image
+(it starts with `GCR-1541`), saving writes only the logical G64 length calculated from the G64
+header instead of the full 1 MB, and new files get the extension `.g64`.
+
+### REU commands
+
+When the disk drive emulation is active, the REU can be controlled from the C64 via the command
+channel of the KFF2 drive (e.g. `OPEN 15,11,15,"R-I"`). Names are relative to the current directory
+of the drive.
+
+| Command | Function |
+|---|---|
+| `R-I` | Info, answer in the status channel: `00,KFF2,<version>,<reu>,<reukb>,<dirty>,<length>,<name>`. `reu` 1 = enabled, `dirty` 1 = changed since loading/saving, `length` = G64 length (0 = no G64), `name` = connected image (without path if the line would exceed 80 characters) |
+| `R-L:name` | Load a REU or G64 image into the REU and connect it |
+| `R-S` | Save the REU back to the connected image |
+| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file |
+
+Status codes: `00` OK, `25` write error, `34` missing name, `62` file not found, `63` file exists,
+`64` not a REU/G64 file, `74` REU disabled. Firmware without these commands answers `00, OK` or
+`73,...` instead of the `R-I` line.
 
 ## USB Port
 
