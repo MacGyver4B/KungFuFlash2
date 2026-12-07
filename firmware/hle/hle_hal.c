@@ -10,6 +10,7 @@
  * warranty. Altered source version of the Kung Fu Flash 2 firmware.
  */
 
+#include <stdlib.h>
 #include "kff2hle-api.h"
 #include "hal.h"
 #include "print.h"
@@ -26,7 +27,7 @@ static void flash_sector_program(u32 sector, void *dest, const void *src,
 }
 
 /******************************************************************************
-* Glue (kff2hle.c, not part of the firmware data that is reset on restart)
+* Glue (kff2hle_lib.c, not part of the firmware data that is reset on restart)
 ******************************************************************************/
 extern const kff2hle_host_t *kff2hle_host;
 extern bool kff2hle_power_on;
@@ -121,9 +122,20 @@ static void hle_handle_events(unsigned int events)
     }
 }
 
+static bool hle_trace;               // KFF2HLE_TRACE set: log every wait
+static u32 hle_polls;               // Timer checks since the last wait
+
 static unsigned int hle_wait(unsigned int events, u64 until_clk)
 {
     unsigned int result = HOST->wait(events, until_clk);
+    hle_polls = 0;
+    if (hle_trace)
+    {
+        char buf[128];
+        sprint(buf, "wait %x until %u -> %x at %u, cmd %x", events,
+               (u32)until_clk, result, (u32)hle_clk(), crt_ram_buf[1]);
+        hle_log(buf);
+    }
     hle_handle_events(result);
     return result;
 }
@@ -153,14 +165,18 @@ static inline void timer_start_ms(u32 ms)
     hle_timer_deadline = hle_clk() + hle_ms_to_clk(ms) + 1;
 }
 
+// Like on the hardware a check without waiting. Only when it is polled again
+// without any wait in between (a loop on the timer alone), it lets the C64
+// run until the deadline - otherwise a reply of the C64 that arrived in the
+// meantime would only be seen after the deadline
 static bool timer_elapsed(void)
 {
-    if (!hle_timer_deadline)
+    if (!hle_timer_deadline || hle_clk() >= hle_timer_deadline)
     {
         return true;
     }
 
-    if (hle_clk() < hle_timer_deadline)
+    if (hle_polls++)
     {
         hle_yield();
     }
@@ -224,6 +240,10 @@ static void hle_crt_update(void)
     HOST->crt_control(mode | (hle_led ? KFF2HLE_LED_ON : 0));
 }
 
+// The C64 can switch the memory configuration itself ($DE02, handled by VICE).
+// On the real hardware the LED is a separate pin, so LED-only changes must not
+// send the configuration known to the firmware (it may be out of date). The
+// API has no LED-only call yet: LED-only changes are not shown in VICE
 static void hle_crt_control(u32 state)
 {
     if (state & STATUS_LED_ON)
@@ -233,6 +253,11 @@ static void hle_crt_control(u32 state)
     if (state & STATUS_LED_OFF)
     {
         hle_led = false;
+    }
+
+    if (!(state & (C64_EXROM_LOW|C64_EXROM_HIGH|C64_GAME_LOW|C64_GAME_HIGH)))
+    {
+        return;     // LED only
     }
 
     if (state & (C64_EXROM_LOW|C64_EXROM_HIGH))
@@ -252,19 +277,16 @@ static void hle_crt_control(u32 state)
 static inline void led_off(void)
 {
     hle_led = false;
-    hle_crt_update();
 }
 
 static inline void led_on(void)
 {
     hle_led = true;
-    hle_crt_update();
 }
 
 static void led_toggle(void)
 {
     hle_led = !hle_led;
-    hle_crt_update();
 }
 
 /******************************************************************************
@@ -468,12 +490,12 @@ static inline void usart_wait_for_tx(void)
 ******************************************************************************/
 static void configure_system(void)
 {
+    hle_trace = getenv("KFF2HLE_TRACE") != NULL;
     power_on_reset = kff_por_reset();
     hle_crt_state = C64_EXROM_HIGH|C64_GAME_HIGH;
     hle_led = false;
     hle_interface_active = false;
     hle_c64_in_reset = true;
-    hle_crt_update();
 }
 
 /******************************************************************************

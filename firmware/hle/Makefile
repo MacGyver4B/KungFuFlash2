@@ -30,7 +30,7 @@ $(BUILD_DIR):
 	mkdir -p $@
 
 # The firmware as one translation unit. Its .data/.bss get own section names
-# so kff2hle.c can reset them on a firmware restart. The persistent buffers
+# so kff2hle_lib.c can reset them on a firmware restart. The persistent buffers
 # (.uninit/.sram) become NOBITS so they do not take space in the library
 $(BUILD_DIR)/firmware_hle.o: firmware_hle.c hle_hal.c hle_cartridge.c \
                              kff2hle-api.h $(wildcard ../*.c ../*.h) | $(BUILD_DIR)
@@ -45,7 +45,7 @@ $(BUILD_DIR)/firmware_hle.o: firmware_hle.c hle_hal.c hle_cartridge.c \
 	    $$keep $@.tmp $@
 	rm -f $@.tmp
 
-$(BUILD_DIR)/kff2hle.o: kff2hle.c kff2hle-api.h | $(BUILD_DIR)
+$(BUILD_DIR)/kff2hle_lib.o: kff2hle_lib.c kff2hle-api.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/launcher_bin.c: $(LAUNCHER) | $(BUILD_DIR)
@@ -60,7 +60,7 @@ $(BUILD_DIR)/launcher_bin.o: $(BUILD_DIR)/launcher_bin.c
 $(LAUNCHER): $(wildcard $(LAUNCHER_DIR)*)
 	$(MAKE) -C $(LAUNCHER_DIR) version=$(version)
 
-$(LIB): $(BUILD_DIR)/firmware_hle.o $(BUILD_DIR)/kff2hle.o $(BUILD_DIR)/launcher_bin.o
+$(LIB): $(BUILD_DIR)/firmware_hle.o $(BUILD_DIR)/kff2hle_lib.o $(BUILD_DIR)/launcher_bin.o
 	rm -f $@
 	$(AR) rcs $@ $^
 

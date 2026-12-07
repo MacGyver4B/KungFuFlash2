@@ -5,7 +5,7 @@
  * with the hardware layer replaced by hle_hal.c and the cartridge handlers
  * replaced by hle_cartridge.c.
  *
- * All data of this translation unit (.data/.bss) is reset by kff2hle.c on
+ * All data of this translation unit (.data/.bss) is reset by kff2hle_lib.c on
  * a firmware restart, like an MCU reset on the real hardware. Buffers in
  * the .uninit/.sram sections (REU, menu signature, ...) survive it.
  *
@@ -32,7 +32,7 @@
 #include "disk_drive.c"
 
 /******************************************************************************
-* Interface to kff2hle.c
+* Interface to kff2hle_lib.c
 ******************************************************************************/
 u8 *kff2hle_fw_ram(void)
 {

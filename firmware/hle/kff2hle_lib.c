@@ -1,5 +1,6 @@
 /*
  * Kung Fu Flash 2 high-level emulation (HLE) for VICE - library glue
+ * (kff2hle_lib.c: not kff2hle.c, which is the module of VICE)
  *
  * Implements the kff2hle_* functions of kff2hle-api.h. The firmware itself
  * (firmware_hle.o) has its .data and .bss sections renamed to kff2hle_data
