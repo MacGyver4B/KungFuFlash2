@@ -956,6 +956,11 @@ static bool c64_set_mode(void)
 
         case CFG_CRT:
         {
+#ifdef KFF2HLE
+            // High-level emulation: VICE emulates the cartridge itself
+            result = hle_start_crt();
+            break;
+#endif
             if (!crt_is_supported(cfg_file.crt.type))
             {
                 break;
