@@ -1096,34 +1096,59 @@ static bool chdir_reu(void)
     return cfg_file.reu.path[0] && dir_change(cfg_file.reu.path);
 }
 
-static void reu_load_file(FIL *file)
+#ifndef KFF2HLE
+// REU memory and its updated flag (the HLE build uses the REU of VICE)
+#define REU_SIZE    sizeof(crt_buf)
+
+static inline u8 * reu_mem(void)
 {
-    u32 len = file_read(file, crt_buf, sizeof(crt_buf));
-	if (len != sizeof(crt_buf))
-	{
-        wrn("Smaller than REU size");
-	}
-    file_close(file);
+    return crt_buf;
+}
+
+static inline bool reu_is_updated(void)
+{
+    return crt_buf_header.updated;
+}
+
+static inline void reu_clear_updated(void)
+{
     crt_buf_header.updated = false;
 }
+#endif
 
-static u32 reu_get_u32(u32 offset)
+static void reu_load_file(FIL *file)
 {
-    return crt_buf[offset] | (crt_buf[offset+1] << 8) |
-           (crt_buf[offset+2] << 16) | (crt_buf[offset+3] << 24);
+    u8 *reu = reu_mem();
+    if (reu)
+    {
+        u32 len = file_read(file, reu, REU_SIZE);
+        if (len != REU_SIZE)
+        {
+            wrn("Smaller than REU size");
+        }
+    }
+    file_close(file);
+    reu_clear_updated();
 }
 
-// Logical length of a G64 image at the start of the REU buffer, computed from
-// the G64 header (track and speed zone tables). 0 = no valid G64 image
+static u32 reu_get_u32(const u8 *reu, u32 offset)
+{
+    return reu[offset] | (reu[offset+1] << 8) |
+           (reu[offset+2] << 16) | (reu[offset+3] << 24);
+}
+
+// Logical length of a G64 image at the start of the REU, computed from the
+// G64 header (track and speed zone tables). 0 = no valid G64 image
 static u32 reu_g64_length(void)
 {
-    if (memcmp(crt_buf, "GCR-1541", 8) != 0)
+    const u8 *reu = reu_mem();
+    if (!reu || memcmp(reu, "GCR-1541", 8) != 0)
     {
         return 0;
     }
 
-    u32 tracks = crt_buf[0x09];
-    u32 max_size = crt_buf[0x0a] | (crt_buf[0x0b] << 8);
+    u32 tracks = reu[0x09];
+    u32 max_size = reu[0x0a] | (reu[0x0b] << 8);
     if (!tracks || !max_size)
     {
         return 0;
@@ -1133,17 +1158,17 @@ static u32 reu_g64_length(void)
     for (u32 i=0; i<tracks; i++)
     {
         u32 end = 0;
-        u32 offset = reu_get_u32(0x0c + i*4);
+        u32 offset = reu_get_u32(reu, 0x0c + i*4);
         if (offset)
         {
-            if (offset + 2 > sizeof(crt_buf))
+            if (offset + 2 > REU_SIZE)
             {
                 return 0;
             }
-            end = offset + 2 + (crt_buf[offset] | (crt_buf[offset+1] << 8));
+            end = offset + 2 + (reu[offset] | (reu[offset+1] << 8));
         }
 
-        u32 speed = reu_get_u32(0x0c + tracks*4 + i*4);
+        u32 speed = reu_get_u32(reu, 0x0c + tracks*4 + i*4);
         if (speed > 3)                  // Offset to speed zone data
         {
             u32 speed_end = speed + (max_size + 3) / 4;
@@ -1153,7 +1178,7 @@ static u32 reu_g64_length(void)
             }
         }
 
-        if (end > sizeof(crt_buf))
+        if (end > REU_SIZE)
         {
             return 0;
         }
@@ -1166,12 +1191,12 @@ static u32 reu_g64_length(void)
     return length;
 }
 
-// Number of bytes to write when saving the REU: the G64 length if the buffer
+// Number of bytes to write when saving the REU: the G64 length if the REU
 // holds a G64 image, otherwise the full REU size
 static u32 reu_image_length(void)
 {
     u32 length = reu_g64_length();
-    return length ? length : sizeof(crt_buf);
+    return length ? length : REU_SIZE;
 }
 
 // File extension for a new REU image file
@@ -1200,7 +1225,7 @@ static void autoload_reu(void)
         FIL file;    
         if (power_on_reset)
         {
-            crt_buf_header.updated = false;
+            reu_clear_updated();
             if ((cfg_file.flags & CFG_FLAG_REU_AUTOLOAD) &&
                 chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
             {
@@ -1211,7 +1236,7 @@ static void autoload_reu(void)
                clear_reu_file();
             }
         }
-        else if (!crt_buf_header.updated && (cfg_file.flags & CFG_FLAG_REU_AUTOLOAD)
+        else if (!reu_is_updated() && (cfg_file.flags & CFG_FLAG_REU_AUTOLOAD)
                 && chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
             {
                 reu_load_file(&file);
@@ -1222,7 +1247,13 @@ static void autoload_reu(void)
 
 static bool reu_write_file(FIL *file)
 {
+    u8 *reu = reu_mem();
+    if (!reu)
+    {
+        return false;
+    }
+
     u32 length = reu_image_length();
-    u32 len = file_write(file, crt_buf, length);
+    u32 len = file_write(file, reu, length);
     return len == length;
 }

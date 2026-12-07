@@ -279,7 +279,7 @@ static void sd_handle_save_updated_reu(u8 flags)
         save_updated_file(flags, cfg_file.reu.file,
                           (char *)reu_image_extension(), reu_write_file);
     }
-    crt_buf_header.updated = false;
+    reu_clear_updated();
     save_cfg();
     restart_to_menu();
 }
@@ -313,11 +313,11 @@ static bool sd_reu_updated(SD_STATE *state)
 {
     if ((cfg_file.flags & CFG_FLAG_REU_DISABLED) ||
         cfg_file.boot_type == CFG_CRT ||
-        !crt_buf_header.updated)
+        !reu_is_updated())
     {
         return false;
     }
-    crt_buf_header.updated = false;     // Don't ask to save file again
+    reu_clear_updated();                // Don't ask to save file again
     FILINFO file_info;
     if (!chdir_reu() || !file_stat(cfg_file.reu.file, &file_info))
     {

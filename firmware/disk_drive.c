@@ -950,7 +950,7 @@ static u8 disk_reu_save(char *name)
         disk_reu_set_image(name);
     }
 
-    crt_buf_header.updated = false;
+    reu_clear_updated();
     disk_reu_save_cfg();
     return DISK_STATUS_OK;
 }
@@ -984,8 +984,8 @@ static u32 disk_reu_info(DISK_CHANNEL *channel)
 {
     char *buf = (char *)channel->buf;
     sprint(buf, "00,KFF2,%s,%u,%u,%u,%u,", KFF_VER,
-           reu_enabled() ? 1 : 0, (u32)(sizeof(crt_buf) / 1024),
-           crt_buf_header.updated ? 1 : 0, reu_g64_length());
+           reu_enabled() ? 1 : 0, (u32)(REU_SIZE / 1024),
+           reu_is_updated() ? 1 : 0, reu_g64_length());
 
     u32 len = strlen(buf);
     const u32 max_len = 80;
