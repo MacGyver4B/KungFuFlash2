@@ -4,7 +4,7 @@ This folder builds the KFF2 firmware as a library for VICE (`libkff2hle.a`).
 The STM32 is not emulated: the firmware logic (launcher menu, loader, disk
 drive emulation, REU commands, FatFs) runs on the host, the hardware layer is
 replaced. The interface to VICE is `kff2hle-api.h` (owned by the VICE side,
-branch `kff2` of the VICE fork; copy kept here).
+branch `kff2` of the VICE fork; copy kept here, version 2).
 
 | File | Replaces / purpose |
 |---|---|
@@ -43,10 +43,10 @@ with too few clusters).
 - **Timer checks** do not wait (like on the hardware); only a loop polling
   the timer alone lets the C64 run until the deadline. Otherwise a reply of
   the C64 would be seen only after the timer ran out.
-- **Status LED**: only shown together with a change of the memory
-  configuration. The C64 switches the configuration itself (`$DE02`, handled
-  by VICE), so the firmware must not resend its own idea of it for an LED
-  change. The API has no LED-only call yet.
+- **Status LED**: LED changes use `crt_control(KFF2HLE_CRT_KEEP | LED)`
+  (API 2). The C64 switches the memory configuration itself (`$DE02`,
+  handled by VICE), so an LED change must not resend the configuration known
+  to the firmware.
 - **Menu button / C64 reset** are handled like the interrupts of the real
   hardware when `host->wait()` reports them. A reset done by the firmware
   itself (`host->c64_reset()`) does not restart the firmware.

@@ -240,24 +240,34 @@ static void hle_crt_update(void)
     HOST->crt_control(mode | (hle_led ? KFF2HLE_LED_ON : 0));
 }
 
-// The C64 can switch the memory configuration itself ($DE02, handled by VICE).
-// On the real hardware the LED is a separate pin, so LED-only changes must not
-// send the configuration known to the firmware (it may be out of date). The
-// API has no LED-only call yet: LED-only changes are not shown in VICE
+// LED only (API 2): the C64 switches the memory configuration itself ($DE02,
+// handled by VICE), so an LED change must not resend the configuration known
+// to the firmware - on the real hardware the LED is a separate pin
+static void hle_led_set(bool on)
+{
+    if (hle_led != on)
+    {
+        hle_led = on;
+        HOST->crt_control(KFF2HLE_CRT_KEEP | (on ? KFF2HLE_LED_ON : 0));
+    }
+}
+
 static void hle_crt_control(u32 state)
 {
+    bool led = hle_led;
     if (state & STATUS_LED_ON)
     {
-        hle_led = true;
+        led = true;
     }
     if (state & STATUS_LED_OFF)
     {
-        hle_led = false;
+        led = false;
     }
 
     if (!(state & (C64_EXROM_LOW|C64_EXROM_HIGH|C64_GAME_LOW|C64_GAME_HIGH)))
     {
-        return;     // LED only
+        hle_led_set(led);
+        return;
     }
 
     if (state & (C64_EXROM_LOW|C64_EXROM_HIGH))
@@ -271,22 +281,23 @@ static void hle_crt_control(u32 state)
         hle_crt_state |= state & (C64_GAME_LOW|C64_GAME_HIGH);
     }
 
+    hle_led = led;
     hle_crt_update();
 }
 
 static inline void led_off(void)
 {
-    hle_led = false;
+    hle_led_set(false);
 }
 
 static inline void led_on(void)
 {
-    hle_led = true;
+    hle_led_set(true);
 }
 
 static void led_toggle(void)
 {
-    hle_led = !hle_led;
+    hle_led_set(!hle_led);
 }
 
 /******************************************************************************
