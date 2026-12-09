@@ -24,6 +24,10 @@ With a VICE build of the `kff2` branch (headless is enough):
     VICEBUILD=~/build-kff2 test/vice-link.sh          # x64sc-kff2 with this library
     VICEBUILD=~/build-kff2 VICESRC=~/vice/vice test/vice-reu.sh   # REU command test
 
+`vice-reu.sh` starts the test program via a prepared `.KFF2.cfg` (autostart
+after power-on, no keyboard input during the run) and runs it twice without
+and twice with drive wobble (`testregeln/vice-testlaeufe.md` in the docufolder).
+
 `KFF2HLE_TRACE=1` in the environment logs every wait of the firmware.
 The SD card image should be at least 64 MB for FAT32 (FatFs refuses FAT32
 with too few clusters).
@@ -39,10 +43,13 @@ with too few clusters).
   these sections of `firmware_hle.o` to `kff2hle_data`/`kff2hle_bss`. The
   persistent buffers (`.uninit`/`.sram`: KFF RAM, data buffer, menu
   signature, ...) become `kff2hle_keep` (NOBITS) and survive the restart.
-  This needs ELF; a Windows build needs another way.
-- **Timer checks** do not wait (like on the hardware); only a loop polling
-  the timer alone lets the C64 run until the deadline. Otherwise a reply of
-  the C64 would be seen only after the timer ran out.
+  GNU ld provides the section limits (`__start_`/`__stop_`) for ELF (Linux)
+  and for PE (mingw, Windows build of VICE); for mingw checked in the
+  symbol table, not run on Windows here.
+- **Timer** like the SysTick: periodic, `timer_elapsed()` is true once per
+  period and checks without waiting; only a loop polling the timer alone lets
+  the C64 run until the deadline. Otherwise a reply of the C64 would be seen
+  only after the timer ran out.
 - **Status LED**: LED changes use `crt_control(KFF2HLE_CRT_KEEP | LED)`
   (API 2). The C64 switches the memory configuration itself (`$DE02`,
   handled by VICE), so an LED change must not resend the configuration known

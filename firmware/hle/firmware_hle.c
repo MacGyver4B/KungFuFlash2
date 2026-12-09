@@ -19,6 +19,7 @@
 // Before print.h, which defines isdigit() as a macro: with mingw (Windows)
 // <ctype.h> would otherwise be included after it and fail to compile
 #include <ctype.h>
+#undef isdigit     // print.h defines its own
 #include "common.h"
 #include "commands.h"
 #include "file_types.h"
