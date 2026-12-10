@@ -477,8 +477,15 @@ static bool load_cfg(void)
 {
     bool result = true;
     FIL file;
-    if (!file_open(&file, CFG_FILENAME, FA_READ) ||
-        file_read(&file, &cfg_file, sizeof(cfg_file)) != sizeof(cfg_file) ||
+    size_t size = 0;
+    memset(&cfg_file, 0, sizeof(cfg_file));
+    if (file_open(&file, CFG_FILENAME, FA_READ))
+    {
+        size = file_read(&file, &cfg_file, sizeof(cfg_file));
+    }
+
+    // Older config files end before the utility entries
+    if ((size != sizeof(cfg_file) && size != CFG_FILE_SIZE_V2) ||
         memcmp(CFG_SIGNATURE, cfg_file.signature, sizeof(cfg_file.signature)) != 0)
     {
         wrn("%s file not found or invalid", CFG_FILENAME);
@@ -560,23 +567,54 @@ static inline bool reu_enabled(void)
     return (cfg_file.flags & CFG_FLAG_REU_DISABLED) == 0;
 }
 
-static u8 get_device_number(u16 flags)
+static u8 device_base(void)
 {
-    u8 offset = flags & CFG_FLAG_DEVICE_D64_MSK;
-    return (offset >> CFG_FLAG_DEVICE_D64_POS) + 8;
+    u8 device = cfg_file.device_base;
+    if (device < DEVICE_BASE_MIN || device > DEVICE_BASE_MAX)
+    {
+        device = DEVICE_BASE_DEFAULT;
+    }
+
+    return device;
 }
 
-static void set_device_number(u16 *flags, u8 device)
+static u8 device_extra(void)
 {
-    u8 offset = ((device - 8) << CFG_FLAG_DEVICE_D64_POS) &
-                CFG_FLAG_DEVICE_D64_MSK;
+    u8 device = cfg_file.device_extra;
+    if (device < 8 || device > 11)
+    {
+        device = 0;
+    }
 
-    MODIFY_REG(*flags, CFG_FLAG_DEVICE_D64_MSK, offset);
+    return device;
 }
 
-static inline u8 device_number_d64(void)
+// Device used for LOAD at start-up: the additional one if any (software often
+// expects 8), otherwise the base device
+static u8 device_start(void)
 {
-    return get_device_number(cfg_file.flags);
+    u8 device = device_extra();
+    return device ? device : device_base();
+}
+
+// Bus test done by the launcher while the menu is still running (before the
+// reset that also resets the drives). Bit 0-3: device 8-11 answered.
+static void device_bus_test(void)
+{
+    c64_send_command(CMD_BUS_TEST);
+    u8 present = c64_receive_byte();
+
+    cfg_file.device_extra = 0;
+    for (u8 device=8; device<=11; device++)
+    {
+        if (!(present & (1 << (device-8))))
+        {
+            cfg_file.device_extra = device;
+            break;
+        }
+    }
+
+    dbg("Bus test: %x, extra device %u", present, cfg_file.device_extra);
 }
 
 static char * basic_get_filename(FILINFO *file_info)
@@ -606,17 +644,18 @@ static char * basic_get_filename(FILINFO *file_info)
 
 static void basic_load(const char *filename)
 {
-    u8 device = device_number_d64();
+    u8 device = device_start();
 
-    // BASIC commands to run at start-up
-    sprint((char *)KFF_BUF, "%cLOAD\"%s\",%u,1%cRUN\r%c", device,
-           filename, device, 0, 0);
+    // Devices for the drive emulation followed by BASIC commands to run at
+    // start-up
+    sprint((char *)KFF_BUF, "%c%cLOAD\"%s\",%u,1%cRUN\r%c", device_base(),
+           device, filename, device, 0, 0);
 }
 
 static void basic_no_commands(void)
 {
-    // No BASIC commands at start-up
-    sprint((char *)KFF_BUF, "%c%c", device_number_d64(), 0);
+    // Devices for the drive emulation, no BASIC commands at start-up
+    sprint((char *)KFF_BUF, "%c%c%c", device_base(), device_start(), 0);
 }
 
 static void basic_loading(const char *filename)

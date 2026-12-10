@@ -194,7 +194,7 @@ typedef enum
 	CFG_FLAG_AUTOSTART_PRG      = 0x0008,
 
     CFG_FLAG_AUTOSTART_D64      = 0x0010,
-    CFG_FLAG_DEVICE_NUM_D64_1   = 0x0020,
+    CFG_FLAG_DEVICE_NUM_D64_1   = 0x0020,   // Unused (now device_base)
     CFG_FLAG_DEVICE_NUM_D64_2   = 0x0040,
     CFG_FLAG_DEVICE_NUM_D64_3   = 0x0080,
 	
@@ -271,12 +271,23 @@ typedef struct
     char file[128];     // REU image file name
 } CFG_REU_HEADER;
 
+#define CFG_UTIL_MAX        10
+#define CFG_UTIL_NAME_LEN   17
+
+typedef struct
+{
+    char name[CFG_UTIL_NAME_LEN];   // Display name, empty = unused
+    char path[256];                 // Absolute path of the PRG on the SD card
+} CFG_UTIL;
+
 typedef struct
 {
     u8 signature[5];    // CFG_SIGNATURE
     s8 phi2_offset;
     u16 flags;          // CFG_FLAGS
-    u32 reserved;       // Should be 0
+    u8 device_base;     // Drive emulation base device (12-30), 0 = default
+    u8 device_extra;    // Additional device (8-11) from bus test, 0 = none
+    u16 reserved;       // Should be 0
     u8 boot_type;       // CFG_BOOT_TYPE
 
     union
@@ -288,10 +299,18 @@ typedef struct
     CFG_REU_HEADER reu; // REU or Kernal image status
     char path[512];
     char file[128];
+
+    // Utility menu entries (added after v2 config, optional in the file)
+    CFG_UTIL util[CFG_UTIL_MAX];
 } CFG_FILE;
 #pragma pack(pop)
 
 #define CFG_SIGNATURE "KFF2\1"
+#define CFG_FILE_SIZE_V2 offsetof(CFG_FILE, util)   // Config without utilities
+
+#define DEVICE_BASE_DEFAULT 12
+#define DEVICE_BASE_MIN     12
+#define DEVICE_BASE_MAX     30
 #define ELEMENT_NOT_SELECTED 0xffff
 
 #define UPD_FILE_SIZE   (128*1024)
