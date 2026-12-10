@@ -836,8 +836,9 @@ static void disk_reu_save_cfg(void)
     bool valid = false;
     if (file_open(&file, CFG_FILENAME, FA_READ))
     {
-        valid = file_read(&file, &disk_reu_cfg, sizeof(disk_reu_cfg)) ==
-                    sizeof(disk_reu_cfg) &&
+        memset(&disk_reu_cfg, 0, sizeof(disk_reu_cfg));
+        size_t size = file_read(&file, &disk_reu_cfg, sizeof(disk_reu_cfg));
+        valid = (size == sizeof(disk_reu_cfg) || size == CFG_FILE_SIZE_V2) &&
                 memcmp(CFG_SIGNATURE, disk_reu_cfg.signature,
                        sizeof(disk_reu_cfg.signature)) == 0;
         file_close(&file);

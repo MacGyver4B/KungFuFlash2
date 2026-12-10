@@ -45,6 +45,12 @@ static void menu_loop(void)
     dbg("Waiting for commands...");
     while (true)
     {
+        if (cmd == CMD_WAIT_SYNC && cfg_file.boot_type == CFG_DISK)
+        {
+            // Leaving the launcher for the drive emulation
+            device_bus_test();
+        }
+
         c64_set_command(cmd);
         u8 reply;
         while (!c64_get_reply(cmd, &reply))
@@ -291,6 +297,10 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
     if (vic_text)
     {
         options_add_select(options, vic_text, SELECT_FLAG_VIC, element_no);
+    }
+    if (file_type == FILE_PRG && menu == &sd_menu)
+    {
+        utility_add_file_option(options);
     }
     if (delete_option)
     {

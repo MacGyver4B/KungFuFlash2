@@ -57,6 +57,7 @@ typedef enum
 
     CMD_MOUNT_DISK,
     CMD_WAIT_RESET,     // Disable screen and wait for reset
+    CMD_BUS_TEST,       // Test devices 8-11 on the serial bus
 
     // Disk commands
     CMD_NO_DRIVE = 0x10,

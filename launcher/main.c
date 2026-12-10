@@ -52,6 +52,7 @@ static void mainLoopEF3(void);
 static void mainLoopKFF(void);
 static void textReaderLoop(void);
 static uint8_t menuLoop(void);
+static uint8_t busTest(void);
 
 static void updateScreen(void);
 static void help(void);
@@ -257,6 +258,10 @@ static void mainLoopKFF(void)
 
             case CMD_WAIT_RESET:
                 wait_for_reset();
+                break;
+
+            case CMD_BUS_TEST:
+                KFF_SEND_BYTE(busTest());
                 break;
 
             default:
@@ -1014,4 +1019,31 @@ static void showMessage(const char *text, uint8_t color)
     cputsxy(0, 3, text);
 
     cputs("\r\n\r\n\r\n");
+}
+
+/*
+ * Test which of the devices 8-11 are present on the serial bus.
+ * LISTEN + SECOND without data, then UNLISTEN. A missing device sets
+ * "device not present" (bit 7) in the Kernal status.
+ * Returns bit 0-3 set for device 8-11 present.
+ */
+static uint8_t busTest(void)
+{
+    uint8_t device, present = 0;
+
+    for (device=8; device<=11; device++)
+    {
+        *((volatile uint8_t*) 0x90) = 0;    // Clear Kernal status (ST)
+        cbm_k_listen(device);
+        cbm_k_second(0x6f);                 // Command channel, no data
+        cbm_k_unlsn();
+
+        if (!(cbm_k_readst() & 0x80))
+        {
+            present |= 1 << (device-8);
+        }
+    }
+
+    *((volatile uint8_t*) 0x90) = 0;
+    return present;
 }
