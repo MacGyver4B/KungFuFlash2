@@ -34,6 +34,7 @@ typedef enum
     DISK_STATUS_MISMATCH    = 64,
     DISK_STATUS_INIT        = 73,
     DISK_STATUS_NOT_READY   = 74,
+    DISK_STATUS_NOT_LOSSLESS = 75,  // G64 cannot be saved as D64 without loss
     DISK_STATUS_UNSUPPORTED = 0xFF
 } DISK_STATUS;
 

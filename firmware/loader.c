@@ -1249,6 +1249,8 @@ static const char * reu_image_extension(void)
     return reu_g64_length() ? "g64" : "reu";
 }
 
+#include "g64conv.c"
+
 static inline void clear_reu_file(void)
 {
     cfg_file.reu.file[0] = 0;
@@ -1273,7 +1275,8 @@ static void autoload_reu(void)
             if ((cfg_file.flags & CFG_FLAG_REU_AUTOLOAD) &&
                 chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
             {
-                reu_load_file(&file);
+                file_close(&file);
+                reu_load_named(cfg_file.reu.file);  // D64 -> G64
             }
             else
             {
@@ -1283,7 +1286,8 @@ static void autoload_reu(void)
         else if (!reu_is_updated() && (cfg_file.flags & CFG_FLAG_REU_AUTOLOAD)
                 && chdir_reu() && file_open(&file, cfg_file.reu.file, FA_READ))
             {
-                reu_load_file(&file);
+                file_close(&file);
+                reu_load_named(cfg_file.reu.file);  // D64 -> G64
             }
     }
     save_cfg();

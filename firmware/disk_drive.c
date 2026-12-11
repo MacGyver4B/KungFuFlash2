@@ -753,6 +753,10 @@ static u32 disk_write_status(DISK_CHANNEL *channel, u8 status, u8 track, u8 sect
             status_text = "DRIVE NOT READY";
             break;
 
+        case DISK_STATUS_NOT_LOSSLESS:
+            status_text = "G64 NOT CONVERTIBLE";
+            break;
+
         case DISK_STATUS_EXISTS:
             status_text = "FILE EXISTS";
             break;
@@ -875,33 +879,51 @@ static u8 disk_reu_load(const char *name)
     {
         return DISK_STATUS_NOT_FOUND;
     }
-    if (get_file_type(&file_info) != FILE_REU)
+    if (get_file_type(&file_info) != FILE_REU && !is_d64_name(name))
     {
         return DISK_STATUS_MISMATCH;
     }
 
-    FIL file;
-    if (!file_open(&file, name, FA_READ))
+    u8 status = reu_load_named(name);   // D64 -> G64, clears the updated flag
+    if (status != DISK_STATUS_OK)
     {
-        return DISK_STATUS_NOT_FOUND;
+        return status;
     }
-
-    reu_load_file(&file);   // Closes file and clears the updated flag
     disk_reu_set_image(name);
     disk_reu_save_cfg();
     return DISK_STATUS_OK;
 }
 
-static bool disk_reu_write(const char *name, u8 mode)
+// Write the REU image; a .D64 name converts the G64 in the REU (lossless
+// only, otherwise no file is written). Returns a DISK_STATUS_*.
+static u8 disk_reu_write(const char *name, u8 mode)
 {
+    if (is_d64_name(name))
+    {
+        // Check first into the temporary area, then write the file
+        FIL file;
+        if (!file_open(&file, name, mode))
+        {
+            return DISK_STATUS_WRITE_ERROR;
+        }
+        u8 status = g64_to_d64(&file);
+        bool closed = file_close(&file);
+        if (status != DISK_STATUS_OK)
+        {
+            file_delete(name);
+            return status;
+        }
+        return closed ? DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
+    }
+
     FIL file;
     if (!file_open(&file, name, mode))
     {
-        return false;
+        return DISK_STATUS_WRITE_ERROR;
     }
 
     bool result = reu_write_file(&file);
-    return file_close(&file) && result;
+    return (file_close(&file) && result) ? DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
 }
 
 static u8 disk_reu_save(char *name)
@@ -914,16 +936,17 @@ static u8 disk_reu_save(char *name)
         }
 
         bool cwd_valid = dir_current(disk_reu_cwd, sizeof(disk_reu_cwd));
-        bool result = chdir_reu() &&
-                      disk_reu_write(cfg_file.reu.file, FA_WRITE|FA_CREATE_ALWAYS);
+        u8 status = chdir_reu() ?
+            disk_reu_write(cfg_file.reu.file, FA_WRITE|FA_CREATE_ALWAYS) :
+            DISK_STATUS_WRITE_ERROR;
         if (cwd_valid)
         {
             dir_change(disk_reu_cwd);
         }
 
-        if (!result)
+        if (status != DISK_STATUS_OK)
         {
-            return DISK_STATUS_WRITE_ERROR;
+            return status;
         }
     }
     else
@@ -944,9 +967,10 @@ static u8 disk_reu_save(char *name)
             return DISK_STATUS_EXISTS;
         }
 
-        if (!disk_reu_write(name, FA_WRITE|FA_CREATE_ALWAYS))
+        u8 status = disk_reu_write(name, FA_WRITE|FA_CREATE_ALWAYS);
+        if (status != DISK_STATUS_OK)
         {
-            return DISK_STATUS_WRITE_ERROR;
+            return status;
         }
         disk_reu_set_image(name);
     }
