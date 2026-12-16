@@ -29,6 +29,10 @@
 #define MAX_SWAP_ENTRIES 16
 #define SWAP_ENTRY_LEN   128
 			
+// In the AHB SRAM (2 kB, not time critical): only used when a D64 is mounted
+// and on a disk swap. Not cleared at start-up - only entries below swap_count
+// are used, and d64_load_swap_list() sets swap_count first.
+__attribute__((__section__(".sram2.5")))
 static char swap_list[MAX_SWAP_ENTRIES][SWAP_ENTRY_LEN];
 static u8 swap_index = 0;
 static u8 swap_count = 0;

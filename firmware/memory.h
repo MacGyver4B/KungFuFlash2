@@ -40,7 +40,8 @@ __attribute__((__section__(".sram1.1"), __aligned__(32))) static u8 crt_buf[1024
 __attribute__((__section__(".sram2.1"), __aligned__(32))) static u8 dat_buf[64*1024];
 
 // 32kB buffer for EEPROM
-// Remaining 32kB AXI SRAM used for DMA buffers (.sram2.3 und .sram2.4)
+// Remaining 32kB AXI SRAM used for DMA buffers (.sram2.3 und .sram2.4) and the
+// D64 swap list (.sram2.5)
 __attribute__((__section__(".sram2.2"), __aligned__(32))) static u8 crt_eep_buf[32*1024];
 
 // 64kB additional data buffer for CRT RAM
