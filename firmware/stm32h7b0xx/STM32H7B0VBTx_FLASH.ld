@@ -112,6 +112,7 @@ SECTIONS
     *(.text.sd_send_page)
     *(.text.sd_dir_open)
     *(.text.crt_load_file)
+    *(.text.crt_swap_init)
     *(.text.crt_get_handler)
     *(.text.crt_load_header)
     *(.text.crt_install_eapi)

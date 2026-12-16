@@ -58,6 +58,7 @@ int main(void)
         }
     }
     
+    crt_swap_init();                // bank table for CRTs over 1 MB (crt_swap.c)
     utilities_init();               // ARM utilities from /utilities into the SRD SRAM
     autoload_reu();
 	// Copy RAM buffer to crt_buf to free up dat_buf for KFF
