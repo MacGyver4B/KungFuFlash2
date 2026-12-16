@@ -27,9 +27,15 @@ typedef enum
 {
     DISK_STATUS_OK          = 00,
     DISK_STATUS_SCRATCHED   = 01,
+    DISK_STATUS_WRITE_ERROR = 25,
+    DISK_STATUS_SYNTAX      = 31,   // Unknown command (as the 1541)
+    DISK_STATUS_NO_NAME     = 34,
     DISK_STATUS_NOT_FOUND   = 62,
     DISK_STATUS_EXISTS      = 63,
+    DISK_STATUS_MISMATCH    = 64,
     DISK_STATUS_INIT        = 73,
+    DISK_STATUS_NOT_READY   = 74,
+    DISK_STATUS_NOT_LOSSLESS = 75,  // G64 cannot be saved as D64 without loss
     DISK_STATUS_UNSUPPORTED = 0xFF
 } DISK_STATUS;
 

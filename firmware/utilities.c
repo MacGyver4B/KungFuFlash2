@@ -67,6 +67,16 @@ static bool util_cfg_boot_menu(void)
     return save_cfg();
 }
 
+static u8 * util_reu_mem(void)
+{
+    return reu_mem();
+}
+
+static void util_reu_clear_updated(void)
+{
+    reu_clear_updated();
+}
+
 static bool util_dir_create(const char *path)
 {
     FRESULT res = f_mkdir(path);
@@ -142,7 +152,11 @@ static const UTIL_SERVICES util_services =
     .dir_create = util_dir_create,
     .rtc_get = util_rtc_get,
     .rtc_set = util_rtc_set,
-    .c64_start_prg = util_c64_start_prg
+    .c64_start_prg = util_c64_start_prg,
+
+    .reu_mem = util_reu_mem,
+    .reu_clear_updated = util_reu_clear_updated,
+    .reu_g64_length = reu_g64_length
 };
 
 // Path of a file in /utilities (path: sizeof(UTIL_DIR) + FF_MAX_LFN + 1)

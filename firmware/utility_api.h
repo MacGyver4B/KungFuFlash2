@@ -122,6 +122,11 @@ typedef struct
     // returns, instead of going back to the menu: with the disk drive
     // emulation on (like RETURN on a PRG) or off (like "Load")
     void (*c64_start_prg)(const char *file, bool drive_emulation);
+
+    // REU memory (1 MB) and its "updated" flag, length of a G64 in the REU
+    u8 * (*reu_mem)(void);
+    void (*reu_clear_updated)(void);
+    u32 (*reu_g64_length)(void);
 } UTIL_SERVICES;
 
 /*
@@ -177,5 +182,15 @@ typedef struct
     u32 entries;            // Number of entry points
     void *entry[];          // Entry points, meaning defined per utility
 } UTIL_HEADER;
+
+// g64conv.r.arm - D64 <-> G64 in the REU (REU commands R-L, R-S). New entries
+// are only added at the end; the firmware checks each entry against entries.
+typedef enum
+{
+    G64C_D64_TO_G64 = 0,    // u8 (FIL *file, u32 size)     -> DISK_STATUS_*
+    G64C_G64_TO_D64,        // u8 (FIL *file)               -> DISK_STATUS_*
+    G64C_IS_LOSSLESS,       // bool (void)
+    G64C_ENTRIES
+} G64C_ENTRY;
 
 #endif

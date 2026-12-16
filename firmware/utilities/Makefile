@@ -1,5 +1,5 @@
 # Utilities (utility_api.h) - ARM images for /utilities on the SD card.
-# make -> build/dirsort.arm (loaded when needed)
+# make -> build/g64conv.r.arm (resident), build/dirsort.arm (loaded when needed)
 # All are linked to UTIL_SRD_BASE and relocated by the loader (mkutil.py).
 
 PREFIX  = arm-none-eabi-
@@ -15,10 +15,17 @@ CFLAGS  = $(MCU) -Os -Wall -ffreestanding -fno-common -fdata-sections -mword-rel
 LDFLAGS = $(MCU) -nostdlib -nostartfiles -Wl,--gc-sections -Wl,-q \
           -Wl,--defsym=UTIL_ADDR=0x38000000 -Wl,--defsym=UTIL_SIZE=0x8000
 
-all: $(BUILD)/dirsort.arm
+all: $(BUILD)/g64conv.r.arm $(BUILD)/dirsort.arm
 
 $(BUILD):
 	@mkdir -p $@
+
+# g64conv - resident (the firmware calls it for R-L, R-S)
+$(BUILD)/g64conv.elf: g64conv/g64conv.c ../runtime.c ../utility_api.h utility.ld | $(BUILD)
+	$(CC) $(CFLAGS) -c g64conv/g64conv.c -o $(BUILD)/g64conv.o
+	$(CC) $(LDFLAGS) -Wl,--undefined=util_header_g64conv \
+	    -T utility.ld $(BUILD)/g64conv.o -lgcc -o $@
+	@$(SZ) $@
 
 # dirsort - loaded when needed (fatsort.c, FatFs via UTIL_FAT)
 $(BUILD)/dirsort.elf: dirsort/dirsort.c ../runtime.c ../fatfs/fatsort.c ../fatfs/fatfs.h ../utility_api.h utility.ld | $(BUILD)
@@ -31,6 +38,9 @@ $(BUILD)/dirsort.elf: dirsort/dirsort.c ../runtime.c ../fatfs/fatsort.c ../fatfs
 # and CRC (mkutil.py)
 ARM = $(CP) -O binary -j .image $< $(basename $@).bin && \
       python3 mkutil.py $< $(basename $@).bin $@
+
+$(BUILD)/g64conv.r.arm: $(BUILD)/g64conv.elf mkutil.py
+	$(ARM)
 
 $(BUILD)/dirsort.arm: $(BUILD)/dirsort.elf mkutil.py
 	$(ARM)

@@ -104,3 +104,31 @@ size_t strlen(const char *str)
         __asm__("");
     return len;
 }
+
+// Small versions - the C library ones are optimised for speed (strrchr pulls
+// in a 206 byte strchr)
+char *strrchr(const char *str, int chr)
+{
+    const char *last = NULL;
+
+    do
+    {
+        if (*str == (char)chr)
+        {
+            last = str;
+        }
+    }
+    while (*str++);
+    return (char *)last;
+}
+
+char *strncpy(char *dst, const char *src, size_t len)
+{
+    size_t i;
+
+    for (i = 0; i < len && src[i]; i++)
+        dst[i] = src[i];
+    for (; i < len; i++)
+        dst[i] = 0;
+    return dst;
+}

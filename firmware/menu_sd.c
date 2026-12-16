@@ -272,13 +272,56 @@ static void sd_handle_save_updated_crt(u8 flags)
     restart_to_menu();
 }
 
+static bool reu_write_d64(FIL *file)
+{
+    return g64_to_d64(file) == DISK_STATUS_OK;
+}
+
+// Give filename the extension ext. True if it was changed.
+static bool sd_set_extension(char *filename, const char *ext)
+{
+    size_t len = strlen(filename);
+    size_t dot = len;
+    while (dot && filename[dot-1] != '.' && filename[dot-1] != '/')
+    {
+        dot--;
+    }
+    if (dot && filename[dot-1] == '.')
+    {
+        const char *old = filename + dot;
+        if (strlen(old) == 3 && (old[0] | 0x20) == ext[0] &&
+            (old[1] | 0x20) == ext[1] && (old[2] | 0x20) == ext[2])
+        {
+            return false;
+        }
+        dot--;
+    }
+    else
+    {
+        dot = len;
+    }
+    if (dot + 4 >= sizeof(cfg_file.reu.file))
+    {
+        return false;
+    }
+    sprint(filename + dot, ".%s", ext);
+    return true;
+}
+
 static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
-        save_updated_file(flags, cfg_file.reu.file, "reu", reu_write_file);
+        // A G64 in the REU goes to D64 if that is lossless, else G64
+        const char *ext = reu_image_extension();
+        if (sd_set_extension(cfg_file.reu.file, ext))
+        {
+            flags &= ~SELECT_FLAG_OVERWRITE;    // Other format: new file
+        }
+        save_updated_file(flags, cfg_file.reu.file, (char *)ext,
+                          ext[0] == 'd' ? reu_write_d64 : reu_write_file);
     }
-    crt_buf_header.updated = false;
+    reu_clear_updated();
     save_cfg();
     restart_to_menu();
 }
@@ -312,15 +355,15 @@ static bool sd_reu_updated(SD_STATE *state)
 {
     if ((cfg_file.flags & CFG_FLAG_REU_DISABLED) ||
         cfg_file.boot_type == CFG_CRT ||
-        !crt_buf_header.updated)
+        !reu_is_updated())
     {
         return false;
     }
-    crt_buf_header.updated = false;     // Don't ask to save file again
+    reu_clear_updated();                // Don't ask to save file again
     FILINFO file_info;
     if (!chdir_reu() || !file_stat(cfg_file.reu.file, &file_info))
     {
-        strcpy(cfg_file.reu.file, "kff.reu");
+        sprint(cfg_file.reu.file, "kff.%s", reu_image_extension());
         strcpy(cfg_file.reu.path, "/");
         dir_change("/");
     }

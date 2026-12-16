@@ -91,6 +91,36 @@ The REU is enabled in the settings menu (F5) and active when:
 
 The REU will not be active when emulating cartridges (CRT files)
 
+### G64 and D64 images in the REU
+
+A G64 disk image can be loaded into the REU like a REU image. When the REU holds a G64 image
+(it starts with `GCR-1541`), saving writes only the logical G64 length calculated from the G64
+header instead of the full 1 MB.
+
+A D64 image (35 or 40 tracks, with or without error table) is converted to a G64 when it is
+loaded into the REU. When the REU content is saved after pushing the menu button, a G64 that can
+be converted without loss (every sector found once with valid header, ID and checksums) is saved
+as `.d64`, otherwise as `.g64`. The conversion needs `g64conv.r.arm` in `/utilities` (see Utilities).
+
+### REU commands
+
+When the disk drive emulation is active, the REU can be controlled from the C64 via the command
+channel of the KFF2 drive (e.g. `OPEN 15,8,15,"R-I"`). Names are relative to the current directory
+of the drive, or a path (`R-S:/IMAGES/GAME.D64`); `R-S` creates the folder if needed.
+
+| Command | Function |
+|---|---|
+| `R-I` | Info, answer in the status channel: `00,KFF2,<version>,<reu>,<reukb>,<dirty>,<length>,<name>`. `reu` 1 = enabled, `dirty` 1 = changed since loading/saving, `length` = G64 length (0 = no G64), `name` = connected image (without path if the line would exceed 80 characters) |
+| `R-L:name` | Load a REU, G64 or D64 image into the REU and connect it (D64 is converted to G64) |
+| `R-S` | Save the REU back to the connected image |
+| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless |
+
+Status codes: `00` OK, `25` write error, `31` unknown `R-` command or utility g64conv.r.arm
+missing, `34` missing name, `62` file not found, `63` file exists, `64` not a REU/G64/D64 file,
+`74` REU disabled,
+`75` G64 cannot be saved as D64 without loss. Firmware without these commands answers `00, OK`
+or `73,...` instead of the `R-I` line.
+
 ## Utilities
 
 Rarely used functions are not part of the firmware but separate files in the folder `/utilities`
@@ -98,6 +128,7 @@ on the SD card (`*.arm`). They run in a memory area of the microcontroller that 
 unused (SRD SRAM, 32 KB), so they take no memory from the firmware and can be updated without a
 firmware update.
 
+* `g64conv.r.arm` - D64 <-> G64 conversion for the REU (loading a D64 into the REU, saving as D64).
 * `dirsort.arm` - *Sort directory* in the utility menu (F3). Without the file the entry is not shown.
 
 A file name ending in `.r.arm` marks a resident utility: it is loaded at start-up and stays in
