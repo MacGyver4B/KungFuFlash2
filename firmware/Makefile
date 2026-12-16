@@ -142,6 +142,7 @@ $(BUILD_DIR)/%.o: %.s
 
 $(BUILD_DIR)/$(TARGET).elf: $(OBJECTS)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
+	@python3 check_flash_code.py $@ || (rm -f $@; false)
 	@echo "\nMemory Allocation:"
 	@$(SZ) --format=SysV --radix=10 $@ | awk '/section|isr_vector|text|uninit|data|bss|flash/ {printf "%-18s %s\n", $$1, $$2}'
 
