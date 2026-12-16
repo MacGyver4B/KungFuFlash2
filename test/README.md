@@ -90,6 +90,23 @@ monitor access, each case runs twice and both screens must be equal.
 
 `hosttest.c` is the smoke test of `make -C firmware/hle test` (dummy host, no VICE).
 
+## rfdc – RFDC in VICE
+
+RFDC (see `../rfdc/README.md`) with a true drive emulation 1541 on 8 and a 1 MB REU, with
+or without the KFF2 firmware (HLE). The scripts build RFDC (`rfdc/build.sh`, fixed
+`STAMP`) into the work folder and take the key checkpoints from its label files. Same
+environment as `hle`; a run takes one to three minutes.
+
+| Script | Checks | Expected |
+|---|---|---|
+| `copy-test.sh <case>` | Copy of a random-data source disk (ID Q9). Cases `empty` (unformatted target), `other` (other ID), `quick` (key F), `same` (same ID, headers kept), `image` (key I, REU of a previous run, same `WORK`); with `KFF2=1` also `save` (S after the copy), `early` (S before writing), `load` (I, missing name, then TEST.G64 from /RFDC) | `RFDC copy <case> OK`: target = source (683 sectors), with KFF2 also the G64 in the REU and /RFDC/RFDC_SOURCE.D64 |
+| `kff2-write.sh <r\|a>` | Write job from the file options (SHIFT+RETURN on TEST.G64, or `IMG=` a D64/G64): RETURN (write with format and verify) or abort | `Write job OK`: target = source (r) or unchanged (a), back in the KFF2 menu |
+| `kff2-devices.sh` | rfdc-format.prg from F3 finds KFF2 and 1541: 1541 on 8, 1541 on 9 with 8 off, no 1541 | `Devices OK` with the three expected lines |
+
+`common.sh` holds the shared parts (build, test disks, labels), `d64g64.py` builds a G64
+with the ID in the headers (c1541 leaves them empty), `g64compare.py` compares a G64 with a
+D64 (also 40 tracks).
+
 ## Further checks without own test program
 
 - F5 shows the device numbers, e.g. `12+9` with a drive on 8 and `12+8` after switching
