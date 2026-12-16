@@ -1,0 +1,45 @@
+; rb - test vice-reu-keep.sh - reads banks 0, 5, 10, 15 of the REU back
+; (see ra.a65) and prints the number of wrong bytes
+        * = $07ff
+        .word $0801
+        .word nxt, 10
+        .byt $9e, "2061", 0
+nxt     .word 0
+        jmp start               ; $080D
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RB", 0
+start   lda #0
+        sta errs
+        sta errs+1
+bank    sta bnk
+        ldx #$c1
+        ldy #$91
+        jsr dma
+        lda #3
+        ldx #0
+cmp1    cmp $c100,x
+        beq cmp2
+        inc errs
+        bne cmp2
+        inc errs+1
+cmp2    clc
+        adc #7
+        inx
+        bne cmp1
+        lda bnk
+        clc
+        adc #5
+        cmp #20
+        bcc bank
+        ldx #<text
+        ldy #>text
+        jsr print
+        lda errs+1
+        ldx errs
+        jsr $bdcd
+        lda #13
+        jmp $ffd2
+#include "reukeep.inc"
+bnk     .byt 0
+errs    .word 0
+text    .byt "WRONG BYTES ", 0

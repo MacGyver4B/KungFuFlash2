@@ -20,7 +20,9 @@
 #include "common.h"
 #include "ff.h"
 #include "utility_api.h"
+#ifndef KFF2HLE
 #include "runtime.c"
+#endif
 
 static const UTIL_SERVICES *svc;
 static char text[200];

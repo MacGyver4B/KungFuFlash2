@@ -1,0 +1,41 @@
+; ra - test vice-reu-keep.sh - writes a pattern ((i*7+3) & 255) by DMA to
+; banks 0, 5, 10, 15 of the REU ($x1234, 256 bytes each), then waits in a
+; loop at $C200 (fixed point for the C64 reset of the test)
+        * = $07ff
+        .word $0801
+        .word nxt, 10
+        .byt $9e, "2061", 0
+nxt     .word 0
+        jmp start               ; $080D
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RA", 0
+start   lda #3
+        ldx #0
+pat     sta $c000,x
+        clc
+        adc #7
+        inx
+        bne pat
+        lda #0
+bank    sta bnk
+        ldx #$c0
+        ldy #$90
+        jsr dma
+        lda bnk
+        clc
+        adc #5
+        cmp #20
+        bcc bank
+        ldx #<text
+        ldy #>text
+        jsr print
+        lda #$4c                ; JMP $C200 at $C200
+        sta $c200
+        lda #$00
+        sta $c201
+        lda #$c2
+        sta $c202
+        jmp $c200
+#include "reukeep.inc"
+bnk     .byt 0
+text    .byt "REU FILLED", 13, 0

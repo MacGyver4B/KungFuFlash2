@@ -25,7 +25,9 @@
 #include "common.h"
 #include "ff.h"
 #include "utility_api.h"
+#ifndef KFF2HLE
 #include "runtime.c"                 // memcpy & co. (no C library in the image)
+#endif
 
 typedef enum
 {

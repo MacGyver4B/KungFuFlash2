@@ -18,7 +18,9 @@
 #include "fatfs.h"
 #include "utility_api.h"
 #include "commands.h"                // REPLY_OK
+#ifndef KFF2HLE
 #include "runtime.c"                 // memcpy & co. (no C library in the image)
+#endif
 
 // FAT on-disk format, as in ff.c (needed by fatsort.c)
 #define AM_VOL      0x08    // Volume label

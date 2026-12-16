@@ -64,6 +64,32 @@ put a copy of a D64 as `test.xyz` and a copy of `kffutest.prg` as `test.tst`.
    Without battery the clock is lost when the C64 is switched off – then files get
    1 January 2025 until the clock is set again.
 
+## hle – firmware in VICE (high-level emulation)
+
+Scripts that run the firmware library (`firmware/hle`) in a headless VICE with the
+KFF2 cartridge (see `firmware/hle/README.md`). Each builds the library, links its own
+`x64sc-kff2`, builds an SD card image (FAT32) with mtools and works in a temporary
+folder. Start them from anywhere:
+
+    VICEBUILD=~/build-aio VICESRC=~/vice-lre-simlink/vice test/hle/vice-reu.sh
+
+Needs: mkfs.fat, mtools, python3, petcat and c1541 of the VICE build, xa.
+
+The runs are reproducible: `-seed 1`, keys only at fixed points (monitor
+checkpoints at the return of `waitRelease()` in the launcher), no other
+monitor access, each case runs twice and both screens must be equal.
+
+| Script | Checks | Expected |
+|---|---|---|
+| `vice-reu.sh` | REU commands on a synthetic G64: R-L, R-I, R-S, `63,FILE EXISTS`, `62,FILE NOT FOUND`, `31,SYNTAX ERROR`; aligned G64 unchanged over R-L/R-S; without and with drive wobble | `REU commands OK` |
+| `vice-d64.sh` | D64 <-> G64 in the REU (35/40 tracks, error table); c1541 reads the G64 back | `D64 test OK`: QO.D64 = Q.D64, VO.D64 = V.D64, error table reproduced (c1541 does not check header checksums, so error 27 is not seen), no EO.D64 (`75,G64 NOT CONVERTIBLE`) |
+| `vice-launcher.sh` | F3 utility menu from a KFFU table, start with bus test; device numbers with VICE drive 8 on/off | `Launcher OK`, additional device 9 (drive 8 on) or 8 (off) |
+| `vice-api.sh` | Utility API with apitest: U (clock, folder, file), F, M, O (program start) from the menu, in the root and in a folder | `API test OK`: files, clock values and FAT time stamps 16.12.2026 12:00, path in the messages |
+| `vice-no-utility.sh` | REU commands without g64conv.r.arm: R-L of a D64 and R-G answer 31 like an unknown command, R-L of a REU image works | `Without utility OK` |
+| `vice-reu-keep.sh` | REU content after a change of tool via the launcher (ra/rb from `/utilities`), autoload off/on | runs equal; screens `WRONG BYTES 0` (no autoload) and `WRONG BYTES 1020` (autoload: *Cancel* in "Unsaved changes" clears the dirty flag, the restart loads AUTO.REU again) |
+
+`hosttest.c` is the smoke test of `make -C firmware/hle test` (dummy host, no VICE).
+
 ## Further checks without own test program
 
 - F5 shows the device numbers, e.g. `12+9` with a drive on 8 and `12+8` after switching

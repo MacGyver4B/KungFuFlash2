@@ -993,6 +993,11 @@ static bool c64_set_mode(void)
 
         case CFG_CRT:
         {
+#ifdef KFF2HLE
+            // High-level emulation: VICE emulates the cartridge itself
+            result = hle_start_crt();
+            break;
+#endif
             if (!crt_is_supported(cfg_file.crt.type))
             {
                 break;
@@ -1133,6 +1138,7 @@ static bool chdir_reu(void)
     return cfg_file.reu.path[0] && dir_change(cfg_file.reu.path);
 }
 
+#ifndef KFF2HLE      // the HLE build uses the REU of VICE (hle/hle_cartridge.c)
 // REU memory and its "updated" flag (set by the REU emulation when the C64
 // writes to the REU)
 #define REU_SIZE    sizeof(crt_buf)
@@ -1151,6 +1157,7 @@ static inline void reu_clear_updated(void)
 {
     crt_buf_header.updated = false;
 }
+#endif
 
 static void reu_load_file(FIL *file)
 {

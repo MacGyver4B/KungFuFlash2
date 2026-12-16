@@ -240,6 +240,9 @@ static const char * util_check(const UTIL_HEADER *head, u32 file_len)
     return NULL;
 }
 
+#ifdef KFF2HLE
+#include "hle_utilities.c"    // HLE: the utilities built for the host
+#else
 // Read and check the header at the start of a utility file
 static bool util_read_header(const char *file_name, UTIL_HEADER *head)
 {
@@ -344,6 +347,7 @@ static UTIL_HEADER * util_load(const char *file_name, u32 addr, u32 max)
     log("Utility %s v%u at %x", util->name, util->util_version, addr);
     return util;
 }
+#endif
 
 static const UTIL_HEADER * util_find_resident(const char *name)
 {
@@ -422,9 +426,11 @@ static u8 util_entry_done(void)
 
 static void utilities_init(void)
 {
+#ifndef KFF2HLE
     // The SRD SRAM has no clock after reset (RM0455, RCC_AHB4ENR.SRDSRAMEN)
     RCC->AHB4ENR |= RCC_AHB4ENR_SRDSRAMEN;
     (void)RCC->AHB4ENR;
+#endif
 
     u32 addr = UTIL_SRD_BASE;
     DIR dir;
