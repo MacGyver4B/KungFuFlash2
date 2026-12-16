@@ -46,6 +46,7 @@ typedef struct
 
 static void rtc_init(void);
 static bool rtc_get(RTC_TIME *time);
+static void rtc_set(const RTC_TIME *time);
 
 static void system_restart(void);
 static void restart_to_menu(void);

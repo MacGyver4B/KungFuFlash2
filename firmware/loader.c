@@ -1152,3 +1152,6 @@ static bool reu_write_file(FIL *file)
     u32 len = file_write(file, crt_buf, sizeof(crt_buf));
     return len == sizeof(crt_buf);
 }
+
+#include "utility_api.h"
+#include "utilities.c"

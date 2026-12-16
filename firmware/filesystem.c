@@ -288,38 +288,3 @@ static bool dir_close(DIR_t *dir)
     led_on();
     return res == FR_OK;
 }
-
-static bool sort_dir(FSORTDIR *sort, void *buffer, void *move_buffer)
-{
-    FRESULT res = f_sortdir(sort, buffer, move_buffer);
-    if (res != FR_OK)
-    {
-        err("f_sortdir failed (%u)", res);
-        led_on();
-    }
-
-    return res == FR_OK;
-}
-
-static bool sort_next(FSORTDIR *sort)
-{
-    FRESULT res = f_sortnext(sort);
-    if (res != FR_OK)
-    {
-        err("f_sortnext failed (%u)", res);
-    }
-
-    return res == FR_OK;
-}
-
-static bool sort_close(FSORTDIR *sort)
-{
-    FRESULT res = f_sortclose(sort);
-    if (res != FR_OK)
-    {
-        err("f_sortclose failed (%u)", res);
-    }
-
-    led_on();
-    return res == FR_OK;
-}

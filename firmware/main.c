@@ -58,6 +58,7 @@ int main(void)
         }
     }
     
+    utilities_init();               // ARM utilities from /utilities into the SRD SRAM
     autoload_reu();
 	// Copy RAM buffer to crt_buf to free up dat_buf for KFF
     crt_sram_copy();

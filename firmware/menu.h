@@ -42,3 +42,7 @@ static const char * to_petscii_pad(char *dest, const char *src, u8 size);
 static bool format_path(char *buf, bool include_file);
 static void send_page_end(void);
 static u8 handle_page_end(void);
+
+// ARM utilities (menu_utilities.c)
+static bool util_open(const char *file_name, u8 *cmd);
+static u8 util_mount(FILINFO *info);

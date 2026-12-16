@@ -75,6 +75,11 @@ static u8 rtc_from_bcd(u32 bcd)
     return (u8)((bcd >> 4) * 10 + (bcd & 0x0f));
 }
 
+static u32 rtc_to_bcd(u8 value)
+{
+    return ((value / 10) << 4) | (value % 10);
+}
+
 // False if the clock was not set since the C64 was switched on
 static bool rtc_get(RTC_TIME *time)
 {
@@ -100,6 +105,32 @@ static bool rtc_get(RTC_TIME *time)
     time->second = rtc_from_bcd((tr >> RTC_TR_SU_Pos) & 0x7f);
     time->reserved = 0;
     return true;
+}
+
+// Years 2000-2099 (the RTC counts two digits)
+static void rtc_set(const RTC_TIME *time)
+{
+    if (time->year < 2000 || time->year > 2099 || !time->month ||
+        time->month > 12 || !time->day || time->day > 31 ||
+        time->hour > 23 || time->minute > 59 || time->second > 59)
+    {
+        return;
+    }
+
+    u32 tr = (rtc_to_bcd(time->hour) << RTC_TR_HU_Pos) |
+             (rtc_to_bcd(time->minute) << RTC_TR_MNU_Pos) |
+             (rtc_to_bcd(time->second) << RTC_TR_SU_Pos);
+    u32 dr = (rtc_to_bcd(time->year - 2000) << RTC_DR_YU_Pos) |
+             (1 << RTC_DR_WDU_Pos) |    // Weekday not used (1-7 required)
+             (rtc_to_bcd(time->month) << RTC_DR_MU_Pos) |
+             (rtc_to_bcd(time->day) << RTC_DR_DU_Pos);
+
+    rtc_unlock();
+    rtc_init_mode(true);
+    RTC->TR = tr;
+    RTC->DR = dr;
+    rtc_init_mode(false);
+    rtc_lock();
 }
 
 // Time stamp for FatFs (FF_FS_NORTC = 0): the clock if set, else 1.1.2025

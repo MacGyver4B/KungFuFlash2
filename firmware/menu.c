@@ -292,6 +292,10 @@ static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no
     {
         options_add_select(options, vic_text, SELECT_FLAG_VIC, element_no);
     }
+    if (menu == &sd_menu)
+    {
+        utilities_add_file_options(options, file_name);
+    }
     if (delete_option)
     {
         options_add_select(options, "Delete", SELECT_FLAG_DELETE, element_no);

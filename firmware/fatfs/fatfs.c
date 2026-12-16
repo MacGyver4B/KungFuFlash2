@@ -13,7 +13,7 @@ static int fatfs_chk_chr(const char *str, int chr)
 #include "ff.c"
 
 #include "ffunicode.c"
-#include "fatsort.c"
+// fatsort.c is built as utility dirsort.arm (utilities/dirsort)
 
 #undef strchr
 #undef dir_read

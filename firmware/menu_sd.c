@@ -826,6 +826,11 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
 
         default:
         {
+            u8 cmd;
+            if (util_open(file_name, &cmd))     // a utility opens it ('O')
+            {
+                return cmd;
+            }
             return handle_unsupported(file_name);
         }
         break;
@@ -902,6 +907,20 @@ static u8 sd_handle_select(SD_STATE *state, u8 flags, u8 element)
     if (flags & SELECT_FLAG_DELETE)
     {
         return sd_handle_delete_file(file_info.fname);
+    }
+
+    // Disk images and unknown files: a utility may convert them first ('M')
+    if (file_type == FILE_D64 || file_type == FILE_UNKNOWN)
+    {
+        u8 mount = util_mount(&file_info);
+        if (mount == UTIL_MOUNT_ERROR)
+        {
+            return handle_unsupported_ex("Mount", "Could not convert", file_info.fname);
+        }
+        if (mount == UTIL_MOUNT_NEW)
+        {
+            file_type = get_file_type(&file_info);
+        }
     }
 
     if (!(flags & SELECT_FLAG_MOUNT) && file_type == FILE_PRG)

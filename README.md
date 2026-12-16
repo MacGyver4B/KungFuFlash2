@@ -91,11 +91,29 @@ The REU is enabled in the settings menu (F5) and active when:
 
 The REU will not be active when emulating cartridges (CRT files)
 
+## Utilities
+
+Rarely used functions are not part of the firmware but separate files in the folder `/utilities`
+on the SD card (`*.arm`). They run in a memory area of the microcontroller that is otherwise
+unused (SRD SRAM, 32 KB), so they take no memory from the firmware and can be updated without a
+firmware update.
+
+* `dirsort.arm` - *Sort directory* in the utility menu (F3). Without the file the entry is not shown.
+
+A file name ending in `.r.arm` marks a resident utility: it is loaded at start-up and stays in
+memory (for utilities the firmware itself uses). All others are loaded when they are used; renaming
+a file changes this (it takes effect at the next start). A utility can add entries to the utility
+menu (F3) and to the file options (SHIFT+RETURN), open files the firmware does not know (RETURN),
+or convert an image before it is mounted from the menu (the converted copy is created in the same
+folder and used from then on). The interface is described in `firmware/utility_api.h`; the files
+are built in `firmware/utilities` (`make`).
+
 ## Date and Time
 
 The KFF2 has a clock but no battery: it runs while the C64 is on (also over a reset) and is lost
-when the C64 is switched off. Once set, files written by the KFF2 get the current date and time,
-otherwise 1 January 2025.
+when the C64 is switched off. Once set (for example by a utility), files written by the KFF2 get
+the current date and time, otherwise 1 January 2025.
+
 
 ## USB Port
 
