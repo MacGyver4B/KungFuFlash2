@@ -312,7 +312,7 @@ static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
-        // A G64 in the REU goes to D64 if that is lossless, else G64
+        // A G64 in the REU (e.g. from RFDC) goes to D64 if that is lossless, else G64
         const char *ext = reu_image_extension();
         if (sd_set_extension(cfg_file.reu.file, ext))
         {
@@ -829,6 +829,7 @@ static u8 sd_handle_load(SD_STATE *state, const char *file_name, u8 file_type,
             sd_file_open(&file, file_name);
             sd_send_prg_message("Loading REU image.");
             reu_load_file(&file);
+            g64_align();                // G64: write-ready for RFDC
             
             memcpy(cfg_file.reu.path, cfg_file.path, sizeof(cfg_file.reu.path));
             strcpy(cfg_file.reu.file, file_name);

@@ -813,7 +813,7 @@ static u8 disk_parse_number(char **ptr, u8 max_digits)
 }
 
 /******************************************************************************
-* REU commands: R-I (info), R-L (load REU image), R-S (save REU image)
+* REU commands (R-I, R-L, R-S; R-G/R-A for RFDC in g64conv.c)
 ******************************************************************************/
 // Directories to return to - only needed while a command runs (the drive
 // emulation does not use scratch_buf; its start holds the menu signature)
@@ -1073,7 +1073,38 @@ static u32 disk_reu_info(DISK_CHANNEL *channel)
     return len;
 }
 
-// R-L, R-S - result as disk status
+// R-N: "00,<disk name of the G64>" (RFDC)
+static u32 disk_reu_name(DISK_CHANNEL *channel)
+{
+    char *buf = (char *)channel->buf;
+    strcpy(buf, "00,");
+    rfdc_disk_name(buf + 3);
+    return strlen(buf);
+}
+
+// R-M: back to the launcher (RFDC done) - REU unchanged for the user, folder
+// and file the job was started from (RFDC_RET) become the current ones
+static void disk_reu_menu(void)
+{
+    reu_clear_updated();
+    u8 *reu = reu_mem();
+    if (reu && memcmp(reu + RFDC_RET, "RET", 3) == 0)
+    {
+        const char *path = (const char *)reu + RFDC_RET + 3;
+        const char *file = path + strlen(path) + 1;
+        if (strlen(path) < sizeof(cfg_file.path) && strlen(file) < sizeof(cfg_file.file))
+        {
+            strcpy(cfg_file.path, path);
+            strcpy(cfg_file.file, file);
+            cfg_file.boot_type = CFG_NONE;
+            save_cfg();
+        }
+        memset(reu + RFDC_RET, 0, RFDC_RET_SIZE);
+    }
+    restart_to_menu();
+}
+
+// R-G, R-A, R-L, R-S, R-M - result as disk status
 static u8 disk_reu_run(DISK_CHANNEL *channel, char cmd, char *args)
 {
     switch (cmd)
@@ -1082,12 +1113,24 @@ static u8 disk_reu_run(DISK_CHANNEL *channel, char cmd, char *args)
         case 'S':   // Save REU image (G64 -> D64 if lossless)
             return disk_reu_command(channel, cmd, disk_reu_parse_name(args));
 
+        case 'G':   // RFDC capture -> G64
+        case 'A':   // G64 -> RFDC capture
+            if (!reu_enabled())
+            {
+                return DISK_STATUS_NOT_READY;
+            }
+            return cmd == 'G' ? rfdc_cap_to_g64() : rfdc_g64_to_cap();
+
+        case 'M':
+            disk_reu_menu();
+            return DISK_STATUS_OK;
+
         default:    // Unknown R- command, like the 1541: 31,SYNTAX ERROR
             return DISK_STATUS_SYNTAX;
     }
 }
 
-// Answer line (R-I) of len bytes in the channel buffer, read like the status
+// Answer line (R-I, R-N) of len bytes in the channel buffer, read like the status
 static bool disk_reply(DISK_CHANNEL *channel, u32 len)
 {
     channel->buf[len++] = (u8)'\r';
@@ -1177,13 +1220,15 @@ static bool disk_handle_command(DISK_CHANNEL *channel, char *filename)
             status = DISK_STATUS_NOT_FOUND;
         }
     }
-    else if (filename[0] == 'R' && filename[1] == '-')  // REU commands
+    else if (filename[0] == 'R' && filename[1] == '-')  // REU and RFDC commands
     {
-        if (filename[2] == 'I')         // Answer line instead of the status
+        char cmd = filename[2];
+        if (cmd == 'I' || cmd == 'N')   // Answer line instead of the status
         {
-            return disk_reply(channel, disk_reu_info(channel));
+            return disk_reply(channel, cmd == 'I' ?
+                disk_reu_info(channel) : disk_reu_name(channel));
         }
-        status = disk_reu_run(channel, filename[2], filename + 3);
+        status = disk_reu_run(channel, cmd, filename + 3);
         if (status == DISK_STATUS_UNSUPPORTED)  // g64conv.r.arm missing
         {
             status = DISK_STATUS_SYNTAX;

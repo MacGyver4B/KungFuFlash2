@@ -20,8 +20,8 @@ all: $(BUILD)/g64conv.r.arm $(BUILD)/dirsort.arm
 $(BUILD):
 	@mkdir -p $@
 
-# g64conv - resident (the firmware calls it for R-L, R-S)
-$(BUILD)/g64conv.elf: g64conv/g64conv.c ../runtime.c ../utility_api.h utility.ld | $(BUILD)
+# g64conv - resident (the firmware calls it for R-L, R-S, RFDC)
+$(BUILD)/g64conv.elf: g64conv/g64conv.c ../runtime.c ../utility_api.h ../rfdc_layout.h utility.ld | $(BUILD)
 	$(CC) $(CFLAGS) -c g64conv/g64conv.c -o $(BUILD)/g64conv.o
 	$(CC) $(LDFLAGS) -Wl,--undefined=util_header_g64conv \
 	    -T utility.ld $(BUILD)/g64conv.o -lgcc -o $@

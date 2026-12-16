@@ -228,8 +228,14 @@ __attribute__((noinline)) static u8 util_mount(FILINFO *info)
 *              0-padded), text (0-terminated, up to 24 characters)
 *
 * Type 'U' with action 'R': entry in the utility menu (F3) that starts the
-* program. Type 'F' (entry in the file options for the given extensions) is
-* part of the format but not used yet; such entries are skipped.
+* program.
+* Type 'F' with action 'W': entry in the file options (SHIFT+RETURN) of files
+* with one of the given extensions (D64/G64) that writes the image to a disk
+* with RFDC: the image is loaded into the REU (needs g64conv.r.arm), turned into
+* the RFDC capture (R-A) and a job block is left at RFDC_JOB: "AUTO", drive
+* (0 = the program finds the 1541 itself, never the KFF2), length of the
+* name, name. RFDC_RET keeps the folder and file to return to (R-M).
+* Other types and actions are skipped.
 ******************************************************************************/
 #define UPRG_HEAD       14              // $080D - $0801 + 2 (load address)
 #define UPRG_READ       128
@@ -237,7 +243,7 @@ __attribute__((noinline)) static u8 util_mount(FILINFO *info)
 typedef struct
 {
     u8 type;                            // 'U' utility menu, 'F' file option
-    u8 action;                          // 'R' run
+    u8 action;                          // 'R' run, 'W' write image
     char ext[7];                        // e.g. "D64G64"
     char text[UTIL_TEXT_LEN + 1];
 } UPRG_ENTRY;
@@ -337,13 +343,13 @@ static bool uprg_file(u8 no)
     return found;
 }
 
-// Start the program like a PRG from the SD menu (drive emulation on, the
-// current directory of the drive is /utilities)
-static u8 uprg_run(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+// Start the program in cfg_file.file like a PRG from the SD menu (drive
+// emulation on, the current directory of the drive is /utilities)
+static u8 uprg_start(void)
 {
-    if (!uprg_file(element->element_no) || !dir_change(UTIL_DIR))
+    if (!dir_change(UTIL_DIR))
     {
-        return handle_unsupported_ex("Not Found", "Utility not found", "");
+        return handle_unsupported_ex("Not Found", "Utility not found", cfg_file.file);
     }
 
     dir_current(cfg_file.path, sizeof(cfg_file.path));
@@ -353,8 +359,90 @@ static u8 uprg_run(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
     return CMD_WAIT_SYNC;
 }
 
-// Utility menu entries of the programs; the element keeps the program number
-static void uprg_add(OPTIONS_STATE *options)
+// Action 'W': the selected D64/G64 (image, in the current directory) into the
+// REU as RFDC capture, job block, then start the program no
+static u8 uprg_write_image(u8 no, const char *image)
+{
+    if (!reu_enabled())
+    {
+        return handle_unsupported_ex("Write to disk", "REU disabled (F5)", image);
+    }
+
+    u8 status = reu_load_named(image);
+    if (status == DISK_STATUS_OK)
+    {
+        status = rfdc_g64_to_cap();
+    }
+
+    u8 *reu = reu_mem();
+    bool any = false;
+    for (u8 track=1; track<=40; track++)
+    {
+        any |= reu[RFDC_INFO + RFDC_INFO_USED + track] != 0;
+    }
+
+    if (status == DISK_STATUS_UNSUPPORTED)
+    {
+        return handle_unsupported_ex("Write to disk",
+            "Utility g64conv.r.arm missing in folder utilities", image);
+    }
+    if (status != DISK_STATUS_OK || !any)
+    {
+        return handle_unsupported_ex("Write to disk", "Not a usable D64/G64 image", image);
+    }
+    reu_clear_updated();
+
+    // Job block: drive 0 - the program finds the 1541 itself
+    u8 *job = reu + RFDC_JOB;
+    memset(job, 0, RFDC_JOB_SIZE);
+    memcpy(job, "AUTO", 4);
+    u8 len = 0;
+    for (const char *ptr = image; *ptr && len < RFDC_JOB_SIZE - 6; ptr++)
+    {
+        job[6 + len++] = ff_wtoupper(*ptr);
+    }
+    job[5] = len;
+
+    // Folder and file to return to (R-M): "RET", path, 0, file, 0
+    u8 *ret = reu + RFDC_RET;
+    memset(ret, 0, RFDC_RET_SIZE);
+    size_t path_len = strlen(cfg_file.path), file_len = strlen(image);
+    if (3 + path_len + 1 + file_len + 1 <= RFDC_RET_SIZE)
+    {
+        memcpy(ret, "RET", 3);
+        strcpy((char *)ret + 3, cfg_file.path);
+        strcpy((char *)ret + 3 + path_len + 1, image);
+    }
+
+    if (!uprg_file(no))
+    {
+        return handle_unsupported_ex("Not Found", "Utility not found", "");
+    }
+    return uprg_start();
+}
+
+// Menu entry of a program: run it or write the selected image (flags of the
+// element = action)
+static u8 uprg_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (element->flags == 'W')
+    {
+        char image[sizeof(cfg_file.file)];
+        strcpy(image, cfg_file.file);       // set by the SD menu
+        return uprg_write_image(element->element_no, image);
+    }
+
+    if (!uprg_file(element->element_no))
+    {
+        return handle_unsupported_ex("Not Found", "Utility not found", "");
+    }
+    return uprg_start();
+}
+
+// Entries of the programs: type 'U' for the utility menu (file_name NULL) or
+// 'F' for the file options of file_name. The element keeps the program
+// number and the action.
+static void uprg_add(OPTIONS_STATE *options, u8 type, const char *file_name)
 {
     DIR dir;
     FILINFO info;
@@ -367,11 +455,15 @@ static void uprg_add(OPTIONS_STATE *options)
         {
             while (uprg_table_next(&table, &entry))
             {
-                if (entry.type == 'U' && entry.action == 'R')
+                bool ok = type == 'U' ? entry.type == 'U' && entry.action == 'R' :
+                          entry.type == 'F' && entry.action == 'W' &&
+                          util_ext_match(entry.ext, file_name);
+                if (ok)
                 {
                     OPTIONS_ELEMENT *element =
-                        options_add_text_element(options, uprg_run, entry.text);
+                        options_add_text_element(options, uprg_select, entry.text);
                     element->element_no = no;
+                    element->flags = entry.action;
                 }
             }
         }
@@ -381,10 +473,11 @@ static void uprg_add(OPTIONS_STATE *options)
     f_closedir(&dir);
 }
 
-// File options of file_name ('F')
+// File options of file_name: ARM utilities ('F') and C64 programs ('F'/'W')
 static void utilities_add_file_options(OPTIONS_STATE *options, const char *file_name)
 {
     util_add_items(options, 'F', file_name);
+    uprg_add(options, 'F', file_name);
 }
 
 static u8 handle_utilities(void)
@@ -395,7 +488,7 @@ static u8 handle_utilities(void)
     }
 
     OPTIONS_STATE *options = options_init("Utilities");
-    uprg_add(options);                  // C64 programs in /utilities
+    uprg_add(options, 'U', NULL);       // C64 programs in /utilities
     util_add_items(options, 'U', NULL); // ARM utilities
     options_add_dir(options, "Cancel");
     return handle_options();

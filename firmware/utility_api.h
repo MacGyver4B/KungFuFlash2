@@ -183,13 +183,19 @@ typedef struct
     void *entry[];          // Entry points, meaning defined per utility
 } UTIL_HEADER;
 
-// g64conv.r.arm - D64 <-> G64 in the REU (REU commands R-L, R-S). New entries
-// are only added at the end; the firmware checks each entry against entries.
+// g64conv.r.arm - D64 <-> G64 in the REU (REU commands R-L, R-S) and RFDC
+// capture <-> G64 (R-G, R-A, R-N). New entries are only added at the end; the
+// firmware checks each entry against entries (an older g64conv.r.arm without
+// the RFDC entries still converts D64).
 typedef enum
 {
     G64C_D64_TO_G64 = 0,    // u8 (FIL *file, u32 size)     -> DISK_STATUS_*
     G64C_G64_TO_D64,        // u8 (FIL *file)               -> DISK_STATUS_*
     G64C_IS_LOSSLESS,       // bool (void)
+    G64C_ALIGN,             // void (void)  G64 in the REU write-ready for RFDC
+    G64C_CAP_TO_G64,        // u8 (void)  R-G               -> DISK_STATUS_*
+    G64C_G64_TO_CAP,        // u8 (void)  R-A               -> DISK_STATUS_*
+    G64C_DISK_NAME,         // void (char *out)  R-N
     G64C_ENTRIES
 } G64C_ENTRY;
 

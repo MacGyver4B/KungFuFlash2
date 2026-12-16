@@ -101,6 +101,8 @@ A D64 image (35 or 40 tracks, with or without error table) is converted to a G64
 loaded into the REU. When the REU content is saved after pushing the menu button, a G64 that can
 be converted without loss (every sector found once with valid header, ID and checksums) is saved
 as `.d64`, otherwise as `.g64`. The conversion needs `g64conv.r.arm` in `/utilities` (see Utilities).
+A G64 is made write-ready for RFDC when it is loaded: every block after a sync starts on a byte
+boundary, as the 1541 reads it.
 
 ### REU commands
 
@@ -114,10 +116,14 @@ of the drive, or a path (`R-S:/IMAGES/GAME.D64`); `R-S` creates the folder if ne
 | `R-L:name` | Load a REU, G64 or D64 image into the REU and connect it (D64 is converted to G64) |
 | `R-S` | Save the REU back to the connected image |
 | `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless |
+| `R-G` | RFDC: build the G64 at the start of the REU from the RFDC capture |
+| `R-A` | RFDC: turn the G64 at the start of the REU into the RFDC capture |
+| `R-N` | RFDC: disk name of the G64 in the REU usable as a file name, answer `00,<NAME>` (`DISK` if there is none) |
+| `R-M` | RFDC: back to the KFF2 menu, in the folder of the image written from the file options; the REU is not marked as changed |
 
 Status codes: `00` OK, `25` write error, `31` unknown `R-` command or utility g64conv.r.arm
-missing, `34` missing name, `62` file not found, `63` file exists, `64` not a REU/G64/D64 file,
-`74` REU disabled,
+missing, `34` missing name, `62` file not found (`R-G`: no RFDC capture, `R-A`: no G64),
+`63` file exists, `64` not a REU/G64/D64 file, `74` REU disabled,
 `75` G64 cannot be saved as D64 without loss. Firmware without these commands answers `00, OK`
 or `73,...` instead of the `R-I` line.
 
@@ -140,7 +146,8 @@ on the SD card (`*.arm`). They run in a memory area of the microcontroller that 
 unused (SRD SRAM, 32 KB), so they take no memory from the firmware and can be updated without a
 firmware update.
 
-* `g64conv.r.arm` - D64 <-> G64 conversion for the REU (loading a D64 into the REU, saving as D64).
+* `g64conv.r.arm` - D64 <-> G64 conversion for the REU (loading a D64 into the REU, saving as D64)
+  and the RFDC functions (`R-G`, `R-A`, `R-N`, write-ready G64).
 * `dirsort.arm` - *Sort directory* in the utility menu (F3). Without the file the entry is not shown.
 
 A file name ending in `.r.arm` marks a resident utility: it is loaded at start-up and stays in
@@ -163,7 +170,11 @@ $080D  JMP start
 Type `U` with action `R` adds the text to the utility menu; the entry starts the program like a
 program started with RETURN (disk drive emulation on, the current directory is `/utilities`).
 Example (xa): `.byt "KFFU", 1, 1, "U", "R", 0, 0, 0, 0, 0, 0, "MY TOOL", 0`.
-Type `F` (entry in the file options for the given extensions, e.g. `"D64G64"`) is reserved.
+
+Type `F` with action `W` adds the text to the file options (SHIFT+RETURN) of files with one of the
+given extensions (e.g. `"D64G64"`): the image is loaded into the REU, turned into the RFDC
+capture (`R-A`) and the program is started with a job block in the REU (RFDC writes the image to
+a disk). `R-M` returns to the folder of the image. Other types and actions are ignored.
 
 ## Date and Time
 

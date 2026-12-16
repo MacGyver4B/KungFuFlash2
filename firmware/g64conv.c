@@ -1,11 +1,13 @@
 /*
- * D64 <-> G64 in the REU (included from loader.c)
+ * D64 <-> G64 in the REU and RFDC capture <-> G64 (included from loader.c)
  *
  * The conversion itself is the utility g64conv.r.arm (utilities/g64conv/), loaded
  * into the SRD SRAM at start-up (utilities.c). Here are the calls into it and
  * what the firmware needs without it: name checks and loading an REU image by
  * name (a .REU or .G64 loads without the utility, a .D64 needs it).
  */
+
+#include "rfdc_layout.h"
 
 // Entry point of g64conv.r.arm, NULL if the utility (or this entry, in an
 // older version) is missing
@@ -40,6 +42,44 @@ static bool g64_is_lossless(void)
     return f ? f() : false;
 }
 
+// Make the G64 in the REU write-ready for RFDC (no effect on other images)
+static void g64_align(void)
+{
+    void (*f)(void) = g64conv(G64C_ALIGN);
+    if (f)
+    {
+        f();
+    }
+}
+
+// R-G: RFDC capture -> G64 at the start of the REU
+static u8 rfdc_cap_to_g64(void)
+{
+    u8 (*f)(void) = g64conv(G64C_CAP_TO_G64);
+    return f ? f() : DISK_STATUS_UNSUPPORTED;
+}
+
+// R-A: G64 at the start of the REU -> RFDC capture and info block
+static u8 rfdc_g64_to_cap(void)
+{
+    u8 (*f)(void) = g64conv(G64C_G64_TO_CAP);
+    return f ? f() : DISK_STATUS_UNSUPPORTED;
+}
+
+// R-N: disk name from the BAM of the G64 in the REU ("DISK" without utility)
+static void rfdc_disk_name(char *out)
+{
+    void (*f)(char *) = g64conv(G64C_DISK_NAME);
+    if (f)
+    {
+        f(out);
+    }
+    else
+    {
+        strcpy(out, "DISK");
+    }
+}
+
 static bool is_d64_name(const char *name)
 {
     size_t len = strlen(name);
@@ -71,6 +111,7 @@ static u8 reu_load_named(const char *name)
     else
     {
         reu_load_file(&file);
+        g64_align();                // G64: write-ready for RFDC
     }
     return status;
 }
