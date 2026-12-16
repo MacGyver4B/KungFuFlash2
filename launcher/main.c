@@ -51,7 +51,7 @@
 static void mainLoopEF3(void);
 static void mainLoopKFF(void);
 static void textReaderLoop(void);
-static uint8_t menuLoop(void);
+static uint8_t menuLoop(uint8_t cmd);
 
 static void updateScreen(void);
 static void help(void);
@@ -243,7 +243,8 @@ static void mainLoopKFF(void)
                 break;
 
             case CMD_MENU:
-                cmd = menuLoop();
+            case CMD_READ_DIR:  // after a message, e.g. from a utility
+                cmd = menuLoop(cmd);
                 continue;
 
             case CMD_WAIT_SYNC:
@@ -442,24 +443,35 @@ static void updateScreen(void)
     showDir();
 }
 
-static uint8_t menuLoop(void)
+/*
+ * Menu loop. cmd is CMD_MENU (ask the cartridge for the directory) or
+ * CMD_READ_DIR: the cartridge sent a directory while the launcher was outside
+ * this loop (it had shown a message), read it right away.
+ */
+static uint8_t menuLoop(uint8_t cmd)
 {
     uint8_t c, last_selected = 0;
-    uint8_t data, cmd, reply;
+    uint8_t data, reply;
+    bool pending = cmd == CMD_READ_DIR;
 
     memset(dir, 0, sizeof(Directory));
     updateScreen();
 
-    cmd = CMD_NONE;
-    kff_send_size_data(searchBuffer, searchLen);
-    reply = REPLY_DIR;
+    reply = REPLY_OK;
+    if (!pending)
+    {
+        cmd = CMD_NONE;
+        kff_send_size_data(searchBuffer, searchLen);
+        reply = REPLY_DIR;
+    }
 
     while (true)
     {
-        if (cmd != CMD_NONE || reply != REPLY_OK)
+        if (!pending && (cmd != CMD_NONE || reply != REPLY_OK))
         {
             cmd = kff_send_reply_progress(reply);
         }
+        pending = false;
 
         reply = REPLY_OK;
         switch (cmd)
