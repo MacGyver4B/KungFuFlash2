@@ -38,6 +38,15 @@
 static void usbclk_config(void);
 
 static bool filesystem_unmount(void);
+typedef struct
+{
+    u16 year;
+    u8 month, day, hour, minute, second, reserved;
+} RTC_TIME;
+
+static void rtc_init(void);
+static bool rtc_get(RTC_TIME *time);
+
 static void system_restart(void);
 static void restart_to_menu(void);
 

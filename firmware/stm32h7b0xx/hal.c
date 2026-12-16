@@ -27,6 +27,7 @@
 #include "usb.c"
 #include "usart.c"
 #include "flash.c"
+#include "rtc.c"
 
 static bool power_on_reset;
 
@@ -308,6 +309,7 @@ static void configure_system(void)
 {
     sys_init();
     sysclk_config();
+    rtc_init();                     // HSE divider for the RTC is reset with the MCU
     fpu_config();
     dwt_cyccnt_config();
     systick_config();

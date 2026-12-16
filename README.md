@@ -91,6 +91,12 @@ The REU is enabled in the settings menu (F5) and active when:
 
 The REU will not be active when emulating cartridges (CRT files)
 
+## Date and Time
+
+The KFF2 has a clock but no battery: it runs while the C64 is on (also over a reset) and is lost
+when the C64 is switched off. Once set, files written by the KFF2 get the current date and time,
+otherwise 1 January 2025.
+
 ## USB Port
 
 The USB port allows programs or disk images to be transferred from/to a PC using the EasyFlash 3 USB protocol.
