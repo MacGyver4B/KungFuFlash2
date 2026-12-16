@@ -151,12 +151,25 @@ or convert an image before it is mounted from the menu (the converted copy is cr
 folder and used from then on). The interface is described in `firmware/utility_api.h`; the files
 are built in `firmware/utilities` (`make`).
 
+C64 programs (`*.prg`) in `/utilities` can add entries to the utility menu (F3). Behind the
+BASIC line (`SYS 2061`) the program carries a table that the firmware reads from the file:
+
+```
+$080D  JMP start
+       "KFFU", version (1), number of entries (1)
+       per entry: type (1), action (1), extensions (6, 0-padded), text (0-terminated, max. 24)
+```
+
+Type `U` with action `R` adds the text to the utility menu; the entry starts the program like a
+program started with RETURN (disk drive emulation on, the current directory is `/utilities`).
+Example (xa): `.byt "KFFU", 1, 1, "U", "R", 0, 0, 0, 0, 0, 0, "MY TOOL", 0`.
+Type `F` (entry in the file options for the given extensions, e.g. `"D64G64"`) is reserved.
+
 ## Date and Time
 
 The KFF2 has a clock but no battery: it runs while the C64 is on (also over a reset) and is lost
 when the C64 is switched off. Once set (for example by a utility), files written by the KFF2 get
 the current date and time, otherwise 1 January 2025.
-
 
 ## USB Port
 

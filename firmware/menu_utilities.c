@@ -213,6 +213,174 @@ __attribute__((noinline)) static u8 util_mount(FILINFO *info)
     return result;
 }
 
+/******************************************************************************
+* C64 programs with a KFFU table in /utilities (*.prg)
+*
+* Behind the BASIC line (SYS 2061) a program may carry a table with entries
+* for the menus of the launcher. The firmware reads the start of each file
+* whenever the utility menu is built (no RAM kept). Layout from file offset
+* 14 ($080D):
+*
+*   $4C lo hi       JMP start
+*   "KFFU"          magic
+*   version (1), number of entries (1)
+*   per entry: type (1), action (1), extensions (6, e.g. "D64G64",
+*              0-padded), text (0-terminated, up to 24 characters)
+*
+* Type 'U' with action 'R': entry in the utility menu (F3) that starts the
+* program. Type 'F' (entry in the file options for the given extensions) is
+* part of the format but not used yet; such entries are skipped.
+******************************************************************************/
+#define UPRG_HEAD       14              // $080D - $0801 + 2 (load address)
+#define UPRG_READ       128
+
+typedef struct
+{
+    u8 type;                            // 'U' utility menu, 'F' file option
+    u8 action;                          // 'R' run
+    char ext[7];                        // e.g. "D64G64"
+    char text[UTIL_TEXT_LEN + 1];
+} UPRG_ENTRY;
+
+typedef struct
+{
+    u8 buf[UPRG_READ];                  // start of the program file
+    u32 len;
+    u32 pos;                            // next entry
+    u8 left;                            // entries not read yet
+} UPRG_TABLE;
+
+// Read the start of a program in /utilities and check for a KFFU table
+static bool uprg_table_open(UPRG_TABLE *table, const char *file_name)
+{
+    char path[sizeof(UTIL_DIR) + FF_MAX_LFN + 1];
+    util_path(path, file_name);
+
+    FIL file;
+    if (!file_open(&file, path, FA_READ))
+    {
+        return false;
+    }
+
+    u32 len = file_read(&file, table->buf, sizeof(table->buf));
+    file_close(&file);
+
+    const u8 *head = table->buf + UPRG_HEAD;    // JMP, "KFFU", version, count
+    if (len < UPRG_HEAD + 9 || head[0] != 0x4c || memcmp(head + 3, "KFFU", 4) != 0)
+    {
+        return false;
+    }
+
+    table->len = len;
+    table->pos = UPRG_HEAD + 9;
+    table->left = head[8];
+    return true;
+}
+
+// Next entry of the table, false at the end (or if the table is cut off)
+static bool uprg_table_next(UPRG_TABLE *table, UPRG_ENTRY *entry)
+{
+    const u8 *buf = table->buf;
+    u32 pos = table->pos;
+    if (!table->left || pos + 8 >= table->len)
+    {
+        return false;
+    }
+
+    entry->type = buf[pos];
+    entry->action = buf[pos + 1];
+    memcpy(entry->ext, buf + pos + 2, 6);
+    entry->ext[6] = 0;
+    pos += 8;
+
+    u8 t = 0;
+    for (; pos < table->len && buf[pos]; pos++)
+    {
+        if (t < UTIL_TEXT_LEN)
+        {
+            entry->text[t++] = buf[pos];
+        }
+    }
+    entry->text[t] = 0;
+
+    if (pos >= table->len)              // no 0 at the end of the text
+    {
+        return false;
+    }
+
+    table->pos = pos + 1;
+    table->left--;
+    return true;
+}
+
+// File name of program no (counted like uprg_add) into cfg_file.file
+static bool uprg_file(u8 no)
+{
+    DIR dir;
+    FILINFO info;
+    bool found = false;
+    u8 i = 0;
+    for (bool ok = util_dir_first(&dir, &info, "*.prg"); ok; ok = util_dir_next(&dir, &info))
+    {
+        if (i++ == no)
+        {
+            found = strlen(info.fname) < sizeof(cfg_file.file);
+            if (found)
+            {
+                strcpy(cfg_file.file, info.fname);
+            }
+            break;
+        }
+    }
+
+    f_closedir(&dir);
+    return found;
+}
+
+// Start the program like a PRG from the SD menu (drive emulation on, the
+// current directory of the drive is /utilities)
+static u8 uprg_run(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (!uprg_file(element->element_no) || !dir_change(UTIL_DIR))
+    {
+        return handle_unsupported_ex("Not Found", "Utility not found", "");
+    }
+
+    dir_current(cfg_file.path, sizeof(cfg_file.path));
+    cfg_file.img.mode = DISK_MODE_FS;
+    cfg_file.img.element = 0;
+    cfg_file.boot_type = CFG_DISK;
+    return CMD_WAIT_SYNC;
+}
+
+// Utility menu entries of the programs; the element keeps the program number
+static void uprg_add(OPTIONS_STATE *options)
+{
+    DIR dir;
+    FILINFO info;
+    u8 no = 0;
+    for (bool ok = util_dir_first(&dir, &info, "*.prg"); ok; ok = util_dir_next(&dir, &info))
+    {
+        UPRG_TABLE table;
+        UPRG_ENTRY entry;
+        if (uprg_table_open(&table, info.fname))
+        {
+            while (uprg_table_next(&table, &entry))
+            {
+                if (entry.type == 'U' && entry.action == 'R')
+                {
+                    OPTIONS_ELEMENT *element =
+                        options_add_text_element(options, uprg_run, entry.text);
+                    element->element_no = no;
+                }
+            }
+        }
+        no++;
+    }
+
+    f_closedir(&dir);
+}
+
 // File options of file_name ('F')
 static void utilities_add_file_options(OPTIONS_STATE *options, const char *file_name)
 {
@@ -227,7 +395,8 @@ static u8 handle_utilities(void)
     }
 
     OPTIONS_STATE *options = options_init("Utilities");
-    util_add_items(options, 'U', NULL);
+    uprg_add(options);                  // C64 programs in /utilities
+    util_add_items(options, 'U', NULL); // ARM utilities
     options_add_dir(options, "Cancel");
     return handle_options();
 }
