@@ -121,6 +121,18 @@ missing, `34` missing name, `62` file not found, `63` file exists, `64` not a RE
 `75` G64 cannot be saved as D64 without loss. Firmware without these commands answers `00, OK`
 or `73,...` instead of the `R-I` line.
 
+## Disk Device Numbers
+
+The disk drive emulation answers on two device numbers:
+
+* The base number 12-30 (default 12), set in the settings menu (F5) under *Disk device number*.
+  The settings show it together with the additional number, e.g. `12+9`.
+* An additional number: the first of 8, 9, 10, 11 on which no other device answers. It is tested
+  when a program is started or an image or directory is mounted, before the C64 is reset, and when
+  the settings are opened; if all four are in use, there is none. Programs are loaded from the additional number if there is one.
+
+A program can find the device it was loaded from in `PEEK(186)`.
+
 ## Utilities
 
 Rarely used functions are not part of the firmware but separate files in the folder `/utilities`

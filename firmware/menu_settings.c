@@ -153,16 +153,28 @@ static u8 settings_autostart_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *eleme
     return settings_refresh(element, settings_autostart_text());
 }
 
+static u8 settings_device;
+
 static const char * settings_device_text(void)
 {
-    sprint(scratch_buf+ELEMENT_LENGTH, "%u", get_device_number(settings_flags));
-    return setting_print("Disk device number", scratch_buf+ELEMENT_LENGTH);
+    char *buf = scratch_buf+ELEMENT_LENGTH;
+    if (device_extra())
+    {
+        sprint(buf, "%u+%u", settings_device, device_extra());
+    }
+    else
+    {
+        sprint(buf, "%u", settings_device);
+    }
+    return setting_print("Disk device number", buf);
 }
 
 static u8 settings_device_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 {
-    u8 device = get_device_number(settings_flags) + 1;
-    set_device_number(&settings_flags, device);
+    if (++settings_device > DEVICE_BASE_MAX)
+    {
+        settings_device = DEVICE_BASE_MIN;
+    }
 
     return settings_refresh(element, settings_device_text());
 }
@@ -190,6 +202,7 @@ static u8 settings_pla_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8
 static u8 settings_save(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 {
     cfg_file.flags = settings_flags;
+    cfg_file.device_base = settings_device;
 
     sd_send_prg_message("Saving settings.");
     save_cfg();
@@ -201,6 +214,7 @@ static u8 settings_save(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags
 static u8 handle_settings(void)
 {
     settings_flags = cfg_file.flags;
+    settings_device = device_base();
 
     OPTIONS_STATE *options = options_init("Settings");
     options_add_empty(options);

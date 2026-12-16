@@ -45,6 +45,12 @@ static void menu_loop(void)
     dbg("Waiting for commands...");
     while (true)
     {
+        if (cmd == CMD_WAIT_SYNC && cfg_file.boot_type == CFG_DISK)
+        {
+            // Leaving the launcher for the drive emulation
+            device_bus_test();
+        }
+
         c64_set_command(cmd);
         u8 reply;
         while (!c64_get_reply(cmd, &reply))
@@ -103,6 +109,8 @@ static void menu_loop(void)
                 break;
 
             case REPLY_SETTINGS:
+                // The launcher tested the bus for the device numbers
+                device_set_present(c64_receive_byte());
                 cmd = handle_settings();
                 break;
 

@@ -175,8 +175,10 @@ _disk_mount_and_load:
         dex
         bne :-
 
-        lda KFF_DATA                    ; First byte is device number
+        lda KFF_DATA                    ; First byte is base device number
         sta kff_device_number
+        lda KFF_DATA                    ; Second byte is additional device
+        sta kff_device_extra            ; (same as base if none)
 
         ldy #VECTORS_SIZE - 1           ; Store old vectors
 :       ldx vectors, y
@@ -230,8 +232,23 @@ tmp1:
         .byte $ff
 tmp2:
         .byte $ff
-kff_device_number:
-        .byte $08
+
+; -----------------------------------------------------------------------------
+; Check if device in A (or DFLTN/FA) is handled by KFF. Z=1 if it is.
+; The device numbers are stored in the immediate operands (saves space).
+; -----------------------------------------------------------------------------
+is_kff_dfltn:
+        lda DFLTN
+        .byte $2c                       ; BIT abs - skips lda FA
+is_kff_fa:
+        lda FA
+is_kff:
+        kff_device_number = * + 1
+        cmp #$08                        ; Base device
+        beq :+
+        kff_device_extra = * + 1
+        cmp #$08                        ; Additional device (or base)
+:       rts
 
 ; -----------------------------------------------------------------------------
 ; Called by C64 kernal routines
@@ -247,8 +264,7 @@ normal_main:
 
 ; -----------------------------------------------------------------------------
 open_trampoline:
-	lda FA
-        cmp kff_device_number
+        jsr is_kff_fa
         bne normal_open                 ; Not KFF device
 
         lda SA                          ; Send secondary address (channel)
@@ -308,8 +324,7 @@ normal_clrch:
 
 ; -----------------------------------------------------------------------------
 basin_trampoline:
-        lda DFLTN
-        cmp kff_device_number
+        jsr is_kff_dfltn
         normal_basin_offset = * + 1
         bne do_kff_basin                ; will be replaced with normal_basin
 
@@ -328,7 +343,7 @@ normal_basin:
 bsout_trampoline:
         pha
         lda DFLTO
-        cmp kff_device_number
+        jsr is_kff
         bne normal_bsout                ; Not KFF device
 
         jsr enable_kff_rom
@@ -341,8 +356,7 @@ normal_bsout:
 
 ; -----------------------------------------------------------------------------
 getin_trampoline:
-        lda DFLTN
-        cmp kff_device_number
+        jsr is_kff_dfltn
         beq do_kff_basin                ; KFF device
 
 normal_getin:
@@ -360,8 +374,7 @@ old_clall_vector:
 ; -----------------------------------------------------------------------------
 load_trampoline:
         sta VERCK
-        lda FA
-        cmp kff_device_number
+        jsr is_kff_fa
         bne normal_load
 
         jsr store_filename_enable
@@ -376,8 +389,7 @@ normal_load:
 
 ; -----------------------------------------------------------------------------
 save_trampoline:
-        lda FA
-        cmp kff_device_number
+        jsr is_kff_fa
         bne normal_save
 
         jsr store_filename_enable
@@ -518,7 +530,7 @@ kff_close:
         bne :-
 
         lda FAT,x                       ; Lookup device
-        cmp kff_device_number
+        jsr is_kff
         bne @normal_close               ; Not KFF device
 
         lda SAT,x                       ; Lookup secondary address
@@ -555,7 +567,7 @@ kff_chkin:
         sta LA                          ; Store logical file
 
         lda FAT,x                       ; Lookup device
-        cmp kff_device_number
+        jsr is_kff
         bne @normal_chkin               ; Not KFF device
 
         sta DFLTN                       ; Set input device
@@ -590,7 +602,7 @@ kff_ckout:
         sta LA                          ; Store logical file
 
         lda FAT,x                       ; Lookup device
-        cmp kff_device_number
+        jsr is_kff
         bne @normal_ckout               ; Not KFF device
 
         sta DFLTO                       ; Set output device
@@ -615,26 +627,25 @@ kff_ckout:
 ; =============================================================================
 .proc kff_clrch
 kff_clrch:
-        lda #$00                        ; Keyboard channel
-        ldx kff_device_number
-        cpx DFLTO                       ; Check output channel
+        lda DFLTO                       ; Check output channel
+        jsr is_kff
         bne @check_input                ; Not KFF device
+        lda #$00                        ; Keyboard channel
         sta DFLTO                       ; Don't send commands to the serial bus
 
         lda #REPLY_UNLISTEN             ; Send reply
         jsr kff_send_reply
         cmp #CMD_WAIT_SYNC
-        bne @check_input_a
+        bne @check_input
 
         sty tmp1
         jsr kff_save_ram_wait_sync
         ldy tmp1
 
-@check_input_a:
-        lda #$00                        ; Keyboard channel
 @check_input:
-        cpx DFLTN                       ; Check input channel
+        jsr is_kff_dfltn                ; Check input channel
         bne @normal_clrch               ; Not KFF device
+        lda #$00                        ; Keyboard channel
         sta DFLTN                       ; Don't send commands to the serial bus
 
         lda #REPLY_UNTALK               ; Send reply
@@ -694,7 +705,7 @@ kff_basin_command:
         jmp normal_basin_disable
 
 @not_keyboard:
-        cmp kff_device_number
+        jsr is_kff
         bne @normal_basin_disable       ; Not KFF device
 .endproc
 
