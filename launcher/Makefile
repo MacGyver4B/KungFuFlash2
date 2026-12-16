@@ -55,6 +55,15 @@ $(libef3usb): force
 force:
 
 ###############################################################################
+# main.c shows KFF_VER - rebuild it when the version changes (the define alone
+# is not seen by make, so every launcher stayed at the first version built).
+# build/version.txt is rewritten only when the version differs (.SECONDARY makes
+# a missing stamp file not count, so it is kept up to date while parsing).
+$(shell mkdir -p build; [ "`cat build/version.txt 2>/dev/null`" = "$(version)" ] || echo "$(version)" > build/version.txt)
+
+build/main.s build/main.o: build/version.txt
+
+###############################################################################
 build:
 	@mkdir -p $@
 
