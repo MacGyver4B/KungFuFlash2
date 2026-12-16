@@ -1,0 +1,1046 @@
+; k3write.a65 - write part of the copier (included in copy.a65)
+; Target disk - the drive detects the change itself. For each track get the REU track,
+; send the sectors in interleave order - 2 compare bytes (header bytes 2 and 3,
+; masked) and 325 GCR bytes directly from the three part streams.
+
+wp0     = $f0                   ; pointer phase 0..2 ($f0/$f1, $f2/$f3, $f4/$f5)
+wst     = $f7                   ; start type of the track (0 header, 1 data)
+wsec    = $f8                   ; sectors per track
+wk      = $f9                   ; running index in the order
+wblk      = $b0                   ; block index
+wnh     = $b1
+wnd     = $b2
+wt0     = $b3                   ; 16 bit value
+wzone   = $b5
+wordp   = $b6                   ; pointer to the order ($b6/$b7)
+c2      = $b8
+c3      = $b9
+wfirst  = $ba
+tmi     = $2a
+woff    = $2e
+kn      = $2f
+kp      = $30
+kb      = $32
+fmode   = $33
+wq0     = $fb                   ; wp + 1 - $fb/$fc, $26/$27, $24/$25 (only while writing)
+wq2     = $26
+wq4     = $24
+
+wphase  jsr lesbar              ; screen on, readable colours, message
+        cli
+        lda #1
+        sta $f6
+        lda #0
+        sta wabort
+        lda eflag               ; key, write protection, quick format if needed (source ID)
+        ora autoz               ; job - target already inserted ($80, only the first time)
+        ldx #0
+        stx autoz
+        jsr KZIEL
+        bcc wm0
+        lda #1
+        sta wabort
+        rts
+wm0     lda ntr                 ; 40 tracks - always format in the write job - the target
+        cmp #40                 ; usually has no headers on 36-40 (KZIEL formats only 1-35,
+        bne wm0a                ; "keep headers" applies only there)
+        ldx #1
+wm0a    stx ffrc                ; 1 = format every track in the write job (KZIEL)
+        lda eflag               ; the write part is always "exact" - track 1 with another ID
+                                ; than the source is formatted again track by track (the compare
+        sta eflsav              ; bytes of the blocks contain the header checksum, i.e. the ID -
+        lda #1                  ; with other headers the drive would not find a sector)
+        sta eflag
+        jsr lesbar
+        jsr prt0                ; one line - "WRITE IMAGE", after writing "OK"
+        .byt 13, "WRITE IMAGE ", 0
+        jsr tstart              ; time of writing (after the target question and formatting)
+        jsr wm2
+        jsr prt0
+        .byt "OK", 0
+        jsr tprint
+        lda #13
+        jsr CHROUT
+        lda eflsav
+        sta eflag
+        rts
+eflsav  .byt 0
+wm2
+#ifdef IVFY
+        lda vflag               ; verify in the write job on/off - drive $07FF (vfyd)
+        sta w3bin+$2ff
+#endif
+        lda #<w3bin             ; write code $0500/$0600
+        sta src+1
+        lda #>w3bin
+        sta src+2
+        lda #5
+        sta dsth
+        jsr mwone
+        lda #<(w3bin+256)
+        sta src+1
+        lda #>(w3bin+256)
+        sta src+2
+        lda #6
+        sta dsth
+        jsr mwone
+        lda #<(w3bin+512)
+        sta src+1
+        lda #>(w3bin+512)
+        sta src+2
+        lda #7
+        sta dsth
+        jsr mwone
+        lda #<(w3bin+768)
+        sta src+1
+        lda #>(w3bin+768)
+        sta src+2
+        lda #3
+        sta dsth
+        jsr mwone
+#ifndef MESS
+#define SEITE4 1
+#else
+#define SEITE4 1
+#endif
+#ifdef SEITE4
+        lda #<(w3bin+1024)      ; $0400 (measuring code and table, or formatting)
+        sta src+1
+        lda #>(w3bin+1024)
+        sta src+2
+        lda #4
+        sta dsth
+        jsr mwone
+#endif
+#ifdef IVFY
+        jsr chk15               ; $0146-$015F (26 bytes, the DOS stack is below)
+        ldx #0
+mw46    lda mw46c,x
+        jsr CHROUT
+        inx
+        cpx #6
+        bne mw46
+        ldx #0
+mw47    lda w3bin+1280,x
+        jsr CHROUT
+        inx
+        cpx #26
+        bne mw47
+        jsr CLRCHN
+        lda #<(w3bin+1306-$60)  ; $0160-$01FF
+        sta src+1
+        lda #>(w3bin+1306-$60)
+        sta src+2
+        lda #1
+        sta dsth
+        lda #$60
+        sta off
+        jsr mwloop
+#endif
+#ifdef MESS
+        lda #<(w3bin+1280-$60)  ; $0160-$01FF ($0100-$0145 below the DOS stack is free)
+        sta src+1
+        lda #>(w3bin+1280-$60)
+        sta src+2
+        lda #1
+        sta dsth
+        lda #$60
+        sta off
+        jsr mwloop
+#endif
+        sei
+        lda #$07                ; all lines released - drive calibrated
+        sta PA2
+        jsr acroff              ; VIA2 port A without latch (copy.a65)
+#ifdef IVFY
+        jsr chk15               ; step rate as for reading - M-W $1C07 = $20 (DOS IRQ ~8.2 ms
+        ldy #0                  ; instead of 15 ms). Without it, writing an image (without
+wst7    lda stepcmd,y           ; reading) or a further copy (the 1541 restarts after writing)
+        jsr CHROUT              ; needs ~53 ms more per track for stepping and job start.
+        iny
+        cpy #7
+        bne wst7
+        jsr CLRCHN
+#endif
+        lda #1                  ; enter the job - track 1 (copy.a65 jobstart)
+        jsr jobstart
+        sei
+        lda #$07
+        sta PA2
+wbz     bit PA2                 ; drive busy (CLK low) = calibrated
+        bvs wbz
+        lda #5                  ; receive revolution time (VIA1 T1), byte time (T2), kd
+        ldx #<mk
+        ldy #>mk
+        jsr krxn
+#ifdef SKIPRD
+        ldx #4                  ; test - measured values of the source (the target is empty)
+skm     lda skmv,x
+        sta mk,x
+        dex
+        bpl skm
+        jmp skm2
+skmv    .byt $3e, $63, $00, $1a, $00
+skm2
+#endif
+        jsr captab              ; gap and rest per zone
+        jsr kdfix               ; kd into the send tables
+        jsr ilsel               ; interleave 3 in zone 2/3 if the speed allows it
+#ifdef IVFY
+        ldx #41                 ; verify - clear the results
+        lda #0
+        sta vbadn
+        sta pre
+wvb     sta vbad,x
+        dex
+        bpl wvb
+#endif
+        lda #0
+        sta fmode
+        lda #1
+        sta wfirst
+        sta trk
+
+#ifdef TIMING
+        lda #$ff
+        sta $dc06
+        sta $dc07
+        lda #$11
+        sta $dc0f
+        lda #0
+        sta tmi
+#endif
+wtl
+#ifndef TLOG
+        lda fmode               ; format - the drive reports the track at its start
+        beq wtl1                ; (get it at once, before the preparation runs)
+        lda #1
+        ldx #<fsy
+        ldy #>fsy
+        jsr krxn
+wtl1
+#endif
+#ifdef ZEIT
+        jsr zstamp              ; RFDC-TIME - time at the start of the track
+#endif
+        ldx trk
+        lda used,x
+        bne wtu
+        jmp wfo                 ; empty track - format only
+wtu
+#ifdef IVFY
+        lda pre                 ; already fetched and calculated during the previous track?
+        cmp trk
+        beq wtu9
+        jsr tprep
+        lda vflag
+        beq wtu9
+        jsr vexp
+wtu9    lda #0
+        sta pre
+        jmp wtu8
+tprep
+#endif
+        ldx trk                 ; get the track from the REU
+        sec
+        lda #$80
+        sbc npages,x
+        sta bstart
+        lda #0
+        sta REU+2
+        sta REU+4
+        sta REU+10
+        lda bstart
+        sta REU+3
+        lda #CAPB               ; capture - address from the table (lay)
+        jsr radr
+        lda nlo,x
+        sta REU+7
+        lda npages,x
+        sta REU+8
+        lda #$91
+        sta REU+1
+        ldy #0                  ; zone, sectors, order
+        cpx #18
+        bcc wz
+        iny
+        cpx #25
+        bcc wz
+        iny
+        cpx #31
+        bcc wz
+        iny
+wz      sty wzone
+        lda zsec,y
+        sta wsec
+        lda zordlo,y
+        sta wordp
+        lda zordhi,y
+        sta wordp+1
+        ldy #0                  ; start type from the first byte
+        sty wst
+        lda bstart
+        sta wt0+1
+        lda #0
+        sta wt0
+        lda (wt0),y
+        cmp #$52
+        beq wz2
+        inc wst
+wz2     lda trk                 ; track 1 - remember the ID part of the headers for empty tracks
+        cmp #1
+        bne wz2a
+        jsr savid
+wz2a    lda #0                  ; keys of all pairs in advance (the drive is still stepping)
+        sta wk
+wz3     lda wk
+        asl
+        ora wst
+        sta wblk
+        jsr blkcnt
+        lda #2
+        jsr blkadr
+        ldy #0
+        lda (wt0),y
+        and #$0f
+        ldx wk
+        sta wkey2,x
+        lda #0
+        jsr blkadr
+        ldy #1
+        lda (wt0),y
+        and #$fc
+        ldx wk
+        sta wkey3,x
+        inc wk
+        lda wk
+        cmp wsec
+        bne wz3
+#ifdef IVFY
+        jmp mksp                ; pair <-> sector (send order, checksum table)
+wtu8
+#endif
+        lda fmode
+        bne wf1
+        lda #2                  ; start position, on track 1 also ID and sync byte
+        ldx trk
+        dex
+        bne wz1
+#ifndef TLOG
+        lda #6
+#else
+        lda #5
+#endif
+wz1     ldx #<hrx
+        ldy #>hrx
+        jsr krxn
+        lda hrx
+        sta c2
+        lda hrx+1
+        sta c3
+        lda trk                 ; track 1 - formatting needed?
+        cmp #1
+        bne wz9
+        jsr fdecide
+        lda fmode
+        bne wf1
+        jsr fnone               ; on track 1 the drive expects a block
+wz9     jsr setnt
+        ldx #0
+wz4     lda wkey2,x
+        cmp c2
+        bne wz7
+        lda wkey3,x
+        cmp c3
+        beq wz8
+wz7     inx
+        cpx wsec
+        bne wz4
+        ldx #0                  ; not found - from 0
+wz8
+#ifdef IVFY
+        lda pairsec,x           ; IVFY - order in sector numbers (we formatted the target,
+        sta wk                  ; sector 0, 1, 2 ... one after another - the source can differ)
+#else
+        stx wk
+#endif
+        jmp wz5
+wf1     jsr setnt
+        jsr fsend               ; let the drive format the track
+#ifdef IVFY
+        lda #0                  ; sector order - sector 0 comes next, start at sector 4
+        sta wk
+        beq wz5
+#endif
+        ldx #4                  ; sector 0 comes next - start at sector 4
+        lda secpair,x
+        sec
+        sbc #4
+        bcs wf2
+        adc wsec
+wf2     sta wk
+wz5     lda wk                  ; start pair = found + 4
+        clc
+        adc #4
+        cmp wsec
+        bcc wz6
+        sbc wsec
+wz6     sta woff
+        lda #$27                ; idle - DATA low
+        sta PA2
+        lda #0
+        sta wk
+
+wsl
+#ifdef TIMING
+        lda trk
+        cmp #33
+        bne tm1
+        ldx tmi
+        lda $dc06
+        sta $5000,x
+        lda $dc07
+        sta $5100,x
+        inc tmi
+tm1
+#endif
+wsl0    ldy wk                  ; pair j = (order[k] + woff) mod S
+        lda (wordp),y
+        clc
+        adc woff
+        cmp wsec
+        bcc wsl2
+        sbc wsec
+wsl2
+#ifdef IVFY
+        tax                     ; sector -> pair
+        lda secpair,x
+#endif
+        asl
+        ora wst
+        sta wblk                  ; header block b = 2j + st
+        jsr blkcnt
+        lda #2                  ; c2 = phase 2, q 0
+        jsr blkadr
+        ldy #0
+        lda (wt0),y
+        and #$0f
+        sta c2
+        lda #0                  ; c3 = phase 0, q 1
+        jsr blkadr
+        ldy #1
+        lda (wt0),y
+        and #$fc
+        sta c3
+        inc wblk                  ; data block b+1 (mod 2S)
+        lda wsec
+        asl
+        cmp wblk
+        bne wd1
+        lda #0
+        sta wblk
+wd1     jsr blkcnt
+        ldx #2                  ; pointer phase 2, 1, 0
+wd2     txa
+        pha
+        jsr blkadr
+        pla
+        tax
+        asl
+        tay
+        lda wt0
+        sta wp0,y
+        lda wt0+1
+        sta wp0+1,y
+        dex
+        bpl wd2
+        ; wq0 = phase 1 - 1, wq2 = phase 2 - 1 (mark t = p1[t-1], p2[t-1], p0[t])
+        sec
+        lda wp0+2
+        sbc #1
+        sta wq0
+        lda wp0+3
+        sbc #0
+        sta wq0+1
+        sec
+        lda wp0+4
+        sbc #1
+        sta wq2
+        lda wp0+5
+        sbc #0
+        sta wq2+1
+
+wr1     bit PA2                 ; ready (CLK released)
+        bvc wr1
+        jsr scroff
+wr3
+#ifdef TIMING
+        lda trk
+        cmp #33
+        bne tm2
+        ldx tmi
+        lda $dc06
+        sta $5000,x
+        lda $dc07
+        sta $5100,x
+        inc tmi
+tm2
+#endif
+        ; 110 marks with 3 bytes - mark 0 = c2, c3, p0[0], mark t = p1[t-1],
+        ; p2[t-1], p0[t] (t = 1..108), mark 109 = next track, 0, 0
+        ldy #0
+        lda (wp0),y
+        sta tc
+        ldx c2
+        lda c3
+        sta tb
+wl3
+#include "k3mark3.a65"
+        iny                     ; +146
+        lda (wq0),y             ; p1[t-1]
+        tax
+        lda #$27
+        sta PA2                 ; end +159 (+1 on a page crossing)
+        lda (wq2),y             ; p2[t-1]
+        sta tb
+        lda (wp0),y             ; p0[t]
+        sta tc
+#include "k3mark3.a65"
+        iny                     ; +146
+        lda (wq0),y             ; p1[t-1]
+        tax
+        lda #$27
+        sta PA2                 ; end +159 (+1 on a page crossing)
+        lda (wq2),y             ; p2[t-1]
+        sta tb
+        lda (wp0),y             ; p0[t]
+        sta tc
+#include "k3mark3.a65"
+        iny                     ; +146
+        lda (wq0),y             ; p1[t-1]
+        tax
+        lda #$27
+        sta PA2                 ; end +159 (+1 on a page crossing)
+        lda (wq2),y             ; p2[t-1]
+        sta tb
+        lda (wp0),y             ; p0[t]
+        sta tc
+#include "k3mark3.a65"
+        iny                     ; +146
+        lda (wq0),y             ; p1[t-1]
+        tax
+        lda #$27
+        sta PA2                 ; end +159 (+1 on a page crossing)
+        lda (wq2),y             ; p2[t-1]
+        sta tb
+        lda (wp0),y             ; p0[t]
+        sta tc
+        cpy #108
+        beq wl3x
+        jmp wl3
+wl3x
+#include "k3mark3.a65"
+        ldx ntrk                ; +148
+        nop
+        nop
+        lda #$27
+        sta PA2                 ; end +158
+        lda #0
+        sta tb
+        sta tc
+#include "k3mark3.a65"
+        nop
+        nop
+        nop
+        nop
+        lda #$27
+        sta PA2                 ; end +158
+#ifdef TLOGC
+        ldx trk
+        inc $5000,x
+#endif
+wr5     bit PA2                 ; busy (CLK low)
+        bvs wr5
+#ifdef TIMING
+        lda trk
+        cmp #33
+        bne tm3
+        ldx tmi
+        lda $dc06
+        sta $5000,x
+        lda $dc07
+        sta $5100,x
+        inc tmi
+tm3
+#endif
+        inc wk
+        lda wk
+        cmp wsec
+        beq wnx
+        jmp wsl
+wnx
+#ifdef IVFY
+        lda vflag
+        beq wnx0
+        jsr vsend               ; expectation for the drive, it now reads one revolution
+        ldx ntrk                ; meanwhile get the next track and calculate its sums
+        cpx #41
+        bcs wnx1
+        lda used,x
+        beq wnx1
+        lda trk
+        pha
+        stx trk
+        jsr tprep
+        jsr vexp
+        lda trk
+        sta pre
+        pla
+        sta trk
+wnx1    lda #1                  ; result of the track
+        ldx #<vres
+        ldy #>vres
+        jsr krxn
+        lda vres
+        beq wnx0
+        ldx trk
+        sta vbad,x
+        inc vbadn
+wnx0
+#endif
+        inc $d020               ; colour counter
+        lda $d020
+        and #$0f
+        bne wn2
+        inc $d021
+wn2     lda ntrk
+        sta trk
+        cmp #41
+        beq wend
+        jmp wtl
+wend
+#ifdef ZEIT
+        lda etr
+        sta trk
+        jsr zstamp
+#endif
+        lda $d011
+        ora #$10
+        sta $d011
+        cli
+        rts
+
+; receive A bytes slowly from the drive to (X/Y) - per bit CLK released = valid
+krxn    sta kn
+        stx kp
+        sty kp+1
+        lda #$07                ; all lines released
+        sta PA2
+        ldx #0
+kr0     ldy #8
+kr1     bit PA2
+        bvc kr1
+        lda PA2                 ; DATA low = 1
+        eor #$80
+        asl
+        rol kb
+kr2     bit PA2
+        bvs kr2
+        dey
+        bne kr1
+        txa
+        tay
+        lda kb
+        sta (kp),y
+        inx
+        cpx kn
+        bne kr0
+        lda #$27                ; idle at once (DATA low)
+        sta PA2
+        rts
+
+; empty track while formatting - zone, standard headers, format only
+wfo     ldy #0
+        cpx #18
+        bcc wfo1
+        iny
+        cpx #25
+        bcc wfo1
+        iny
+        cpx #31
+        bcc wfo1
+        iny
+wfo1    sty wzone
+        lda zsec,y
+        sta wsec
+        jsr setnt
+        jsr fsynth
+        jsr fsnd
+        jmp wnx
+
+; first time - screen off, wait 2 frames (before every cycle exact transfer)
+scroff  lda wfirst
+        beq so9
+        lda #0
+        sta wfirst
+        lda $d011
+        and #$ef
+        sta $d011
+        ldx #0
+        ldy #0
+so1     dey
+        bne so1
+        dex
+        bne so1
+so9     rts
+
+; number of header/data blocks before block wblk (wnh, wnd)
+blkcnt  lda wblk
+        lsr
+        sta wnh
+        sta wnd
+        lda wblk
+        and #1
+        beq bc9
+        lda wst                 ; odd - the extra block has type st
+        bne bc1
+        inc wnh
+        rts
+bc1     inc wnd
+bc9     rts
+
+; wt0 = base + phase base(A) + block offset (wnh*kh + wnd*kd) for phase A
+blkadr  tax
+        lda #0
+        sta wt0
+        lda bstart
+        sta wt0+1
+        cpx #0
+        beq ba1
+        ldy wzone               ; phase base
+        lda pblo-1,x
+        sta ba0+1
+        lda pbhi-1,x
+        sta ba0+2
+        clc
+        lda wt0
+ba0     adc $ffff,y
+        sta wt0
+        lda wt0+1
+        adc #0
+        sta wt0+1
+        cpx #1                  ; high part
+        bne bp2
+        lda pb1hi,y
+        jmp bp3
+bp2     lda pb2hi,y
+bp3     clc
+        adc wt0+1
+        sta wt0+1
+ba1     lda wnh                 ; header - 4 (phase 0) or 3
+        asl
+        cpx #0
+        bne ba2
+        asl
+        jmp ba3
+ba2     clc
+        adc wnh
+ba3     clc
+        adc wt0
+        sta wt0
+        bcc ba4
+        inc wt0+1
+ba4     ldy wnd                 ; data - 109 (phase 0) or 108
+        cpx #0
+        bne ba5
+        lda m109lo,y
+        clc
+        adc wt0
+        sta wt0
+        lda m109hi,y
+        adc wt0+1
+        sta wt0+1
+        rts
+ba5     lda m108lo,y
+        clc
+        adc wt0
+        sta wt0
+        lda m108hi,y
+        adc wt0+1
+        sta wt0+1
+        rts
+
+; send one byte - mark, pairs at +12/24/36/48, end at +60 (cycles after the mark)
+sb      tax
+        lda #$07
+        sta PA2                 ; M - DATA released
+        nop
+        nop
+        lda st1,x
+        sta PA2                 ; +12
+        nop
+        nop
+        lda st2,x
+        sta PA2                 ; +24
+        nop
+        nop
+        lda st3,x
+        sta PA2                 ; +36
+        nop
+        nop
+        lda st4,x
+        sta PA2                 ; +48
+        nop
+        nop
+        nop
+        lda #$27
+        sta PA2                 ; +60 - DATA low
+        rts
+
+wkey2   .dsb 21, 0
+wkey3   .dsb 21, 0
+msgz    .byt 13, "INSERT THE TARGET DISK", 13, 0
+zsec    .byt 21, 19, 18, 17
+zordlo  .byt <ord21, <ord19, <ord18, <ord17
+zordhi  .byt >ord21, >ord19, >ord18, >ord17
+pblo    .byt <pb1lo, <pb2lo
+pbhi    .byt >pb1lo, >pb2lo
+pb1lo   .byt <(21*113), <(19*113), <(18*113), <(17*113)
+pb1hi   .byt >(21*113), >(19*113), >(18*113), >(17*113)
+pb2lo   .byt <(21*224), <(19*224), <(18*224), <(17*224)
+pb2hi   .byt >(21*224), >(19*224), >(18*224), >(17*224)
+#include "wtab.inc"
+#include "k3fmt.a65"
+
+#ifdef IVFY
+; --- verify in the write job - sums of the track as the drive does (drive/w3drv.a65, vtrk),
+; per pair j entry 2j = header key, sum 1 and 2j+1 = sum 2
+vexp    ldx #40
+        lda #$ff                ; empty entries never match
+ve0     sta eA,x
+        dex
+        dex
+        bpl ve0
+        jsr mksp                ; entry e = sector e (pair secpair[e]) - so the table is in
+        lda #0                  ; the order of the track as it is formatted (sector 0, 1, 2 ...);
+        sta ivj                 ; the search in the drive starts at the last entry found
+ve1     ldx ivj                 ; (else an image with another sector order verifies 1.5 s slower)
+        lda secpair,x
+        sta ivp
+        asl                     ; data block of pair j = 2j + st + 1 (mod 2S)
+        ora wst
+        sta wblk
+        inc wblk
+        lda wsec
+        asl
+        cmp wblk
+        bne ve2
+        lda #0
+        sta wblk
+ve2     jsr blkcnt
+        ldx #2
+ve3     txa
+        pha
+        jsr blkadr
+        pla
+        tax
+        asl
+        tay
+        lda wt0
+        sta wp0,y
+        lda wt0+1
+        sta wp0+1,y
+        dex
+        bpl ve3
+        jsr csum
+        lda ivj
+        asl
+        tay
+        txa
+        sta eC,y
+        lda cs2
+        sta eA+1,y
+        lda #0
+        sta eB+1,y
+        sta eC+1,y
+        ldx ivp
+        lda wkey2,x
+        sta eA,y
+        lda wkey3,x
+        sta eB,y
+        inc ivj
+        lda ivj
+        cmp wsec
+        bne ve1
+        rts
+; sum over the 325 GCR bytes (p0[0], p1[0], p2[0], p0[1] ...) - X = s1, cs2 = s2.
+; The carry runs through as in the drive - nothing in the loop changes C.
+csum    ldy #0
+        lda (wp0),y
+        tax
+        sta cs2
+        lda #108
+        sta ccnt
+        clc
+cs1     lda (wp0+2),y
+        sta ct
+        txa
+        adc ct
+        tax
+        adc cs2
+        sta cs2
+        lda (wp0+4),y
+        sta ct
+        txa
+        adc ct
+        tax
+        adc cs2
+        sta cs2
+        iny
+        lda (wp0),y
+        sta ct
+        txa
+        adc ct
+        tax
+        adc cs2
+        sta cs2
+        dec ccnt
+        bne cs1
+        rts
+; send the expectation - 42 marks with 3 bytes (eA/eB/eC)
+vsend
+vs0     bit PA2                 ; ready
+        bvc vs0
+        ldy #0
+        ldx eA
+        lda eB
+        sta tb
+        lda eC
+        sta tc
+vsl
+#include "k3mark3.a65"
+        iny                     ; +146
+        ldx eA,y
+        nop
+        lda #$27
+        sta PA2                 ; end +158 (+1)
+        lda eB,y
+        sta tb
+        lda eC,y
+        sta tc
+        cpy #42
+        beq vsx
+        jmp vsl
+vsx
+vs8     bit PA2                 ; busy
+        bvs vs8
+        rts
+; display at the end - "VERIFY 12 13 FAILED" or "VERIFY OK"
+vshow   ldx #0
+vw0     lda msgv,x
+        beq vw1
+        jsr CHROUT
+        inx
+        bne vw0
+vw1     lda #1
+        sta ivj
+vw2     ldx ivj
+        lda vbad,x
+        beq vw3
+        txa
+        jsr prdec
+        lda #32
+        jsr CHROUT
+vw3     inc ivj
+        lda ivj
+        cmp etr
+        bne vw2
+        ldx #0
+        lda vbadn
+        bne vw6
+vw4     lda msgok,x
+        beq vw5
+        jsr CHROUT
+        inx
+        bne vw4
+vw5     lda #13
+        jmp CHROUT
+vw6     lda msgerr,x
+        beq vw7
+        jsr CHROUT
+        inx
+        bne vw6
+vw7     ldx #0
+vw8     lda msgerr2,x
+        beq vw9
+        jsr CHROUT
+        inx
+        bne vw8
+vw9     rts
+mw46c   .byt $4d, $2d, $57, $46, $01, 26
+eA      .dsb 42, 0
+eB      .dsb 42, 0
+eC      .dsb 42, 0
+vbad    .dsb 42, 0
+vbadn   .byt 0
+pre     .byt 0
+vres    .byt 0
+ivj      .byt 0
+ivp     .byt 0
+ccnt    .byt 0
+ct      .byt 0
+cs2     .byt 0
+#endif
+
+#ifdef ZEIT
+; --- RFDC-TIME - remember CIA2 timer B (hundredths, counting down) at the start of each
+; track, show the time per track in 10 ms at the end (C64 only, the drive is not affected)
+zstamp  ldx trk
+zs1     lda $dd07
+        ldy $dd06
+        cmp $dd07
+        bne zs1
+        sta zthi,x
+        tya
+        sta ztlo,x
+        rts
+zshow   lda #13
+        jsr CHROUT
+        ldx #1
+        stx zt
+zw1     ldx zt
+        sec
+        lda ztlo,x
+        sbc ztlo+1,x
+        sta tw
+        lda zthi,x
+        sbc zthi+1,x
+        sta tw+1
+        jsr tdiv10
+        lda tr
+        pha
+        jsr tdiv10
+        lda tr
+        pha
+        jsr tdiv10
+        lda tr
+        ora #"0"
+        jsr CHROUT
+        pla
+        ora #"0"
+        jsr CHROUT
+        pla
+        ora #"0"
+        jsr CHROUT
+        lda #" "
+        jsr CHROUT
+        inc zt
+        lda zt
+        cmp etr
+        bne zw1
+        lda #13
+        jmp CHROUT
+zt      .byt 0
+ztlo    .dsb 42, 0
+zthi    .dsb 42, 0
+#endif

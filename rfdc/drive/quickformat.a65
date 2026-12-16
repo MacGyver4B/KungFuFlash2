@@ -1,0 +1,707 @@
+; RFDC - quick format (drive 1541/1541-II)
+;
+; Used by RFDC. drive/measure.a65 measures first (option bleib),
+; the C64 calculates the gaps (c64/number.inc).
+;
+; M-W to $0300, parameters to $07E0, M-E $0300.
+; While running the drive pulls DATA low (busy), released at the end.
+; The C64 only polls the line (no ATN while running).
+;
+; Tracks from hoch to tief, both directions (RFDC formats forward 1..35 or 1..40,
+; the measurement is on track 18).
+; Per track - move the head, build the headers in GCR (= settle time), write one
+; revolution - lead-in $55, per sector 5 sync, 10 header, 8 x $55, 5 sync,
+; data block, gap, at the end run-out into its own lead-in.
+; Data block as the DOS ($4B, 255 x $01) - in GCR three fixed patterns, no buffer.
+; Then head to track 18 (for BAM and directory), $22 = 18.
+;
+; Memory - code $0300-$07DF, parameters/result $07E0-$07FF, headers (KBUF, only the first
+; half - 5 GCR bytes per sector, the second is the same for all) $0150-$01B8 and internal
+; variables $01C0-$01FF - above the DOS stack ($0100-$0145) in the GCR overflow, which the
+; DOS uses only while encoding (the module does not call it).
+;
+; Parameters
+; $07E0 hoch   first track, $07E1 tief - last track (hoch < tief = forward);
+; hoch = 0 - only head to 18, motor off
+; $07E2 id1, $07E3 id2 (as DOS $12/$13, id2 comes before id1 in the header)
+; $07E4 gaps[4], $07E8 vor[4], $07EC rest[4] (index zone 0..3, 3 = tracks 1-17)
+; $07F0 half track of the head (0 = unknown, then bump)
+; $07F1 verify - 1 = check every track against the GCR data after writing
+; (the run-out is adjusted per zone by the seam check and stays there)
+; Result
+; $07F2 0 = done, $07F3 seam corrections, $07F4 tracks with errors, $07F5 last of them,
+; $07F6 verify retries, $07F7 tracks with errors from track 36 (included in $07F4)
+;
+; Seam check - after writing, the seam (end of the run-out / lead-in) passes under the
+; head next. The next syncs are read
+; first header = sector 0                 -> fine
+; something else first, then sector 0     -> run-out too short (rest of the old track)
+; sector 1 without sector 0 before it     -> run-out too long (header of sector 0 overwritten)
+; Correction NSCHR (4) bytes, write the track again. The correction stays for the zone.
+; Verify is the same routine - after the header of sector 0 it goes on in the same
+; revolution, all headers and data blocks (fixed GCR patterns) byte by byte. Error - write again.
+; Seam and verify share 5 write tries per track.
+
+DSKCNT  = $1c00
+DATA2   = $1c01
+DDRA2   = $1c03
+PCR2    = $1c0c
+SERIAL  = $1800
+DTRACK  = $22
+MOTLED  = $01ba                 ; motor/LED before the measurement (set by drive/measure.a65)
+
+KBUF    = $0150                 ; first half of the headers in GCR, 5 bytes per sector
+
+; zero page (DOS header buffer, free while running)
+r0      = $16                   ; 40 bit shift register for GCR, r0 = first byte
+q0      = $1b                   ; 4 raw bytes
+ptr     = $30                   ; index in KBUF
+
+hoch    = $07e0
+tief    = $07e1
+id1     = $07e2
+id2     = $07e3
+gaps    = $07e4
+vor     = $07e8
+rest    = $07ec
+cur     = $07f0
+vfy     = $07f1
+erg     = $07f2
+kor     = $07f3
+fehl    = $07f4
+fehlsp  = $07f5
+vkor    = $07f6
+fehl36  = $07f7
+
+tmp     = $01c0
+NSCHR   = 4                     ; step of the seam correction in bytes (with 16 the run-out swung
+                                ; between too long and too short on real drives)
+#ifdef NAHTLOG
+; Seam log build - one byte per track from NLOG (track 1 = NLOG), read by the C64 with M-R.
+; Bit 7 seam too long, bit 6 too short, bit 5 unclear, bit 4 verify difference,
+; bits 0-3 number of retries (up to 15). Runs only after the check, i.e.
+; not in the timing critical write.
+NLOG    = $07d0                 ; tracks 1-16, up to $07DF - the code ends before (build.sh checks)
+ntmp    = $01bf
+#endif
+pcralt  = $01c1
+nsek    = $01c2
+gap     = $01c3
+vorl    = $01c4
+restl   = $01c5
+spur    = $01c6
+sek     = $01c7
+g2      = $01c8                 ; 5 bytes GCR (id2, id1, $0F, $0F) - the same for all headers
+zone    = $01cd
+versuch = $01ce
+nst     = $01cf
+lbuf    = $01d0                 ; 10 bytes read
+vorst   = $01da                 ; result of the previous check on this track (0 = none)
+
+        * = $0300
+
+start   sei
+#ifdef NAHTLOG
+        lda #0                  ; seam log build - clear the log per track
+        ldx #16
+nlc     sta NLOG-1,x
+        dex
+        bne nlc
+#endif
+        lda SERIAL              ; DATA low = busy
+        ora #$02
+        sta SERIAL
+        lda PCR2
+        sta pcralt
+        lda #$ee
+        sta PCR2
+        lda #1
+        sta erg
+        lda #0
+        sta kor
+        sta fehl
+        sta fehlsp
+        sta vkor
+        sta fehl36
+        lda DSKCNT              ; motor already on (measurement before)?
+        and #$04
+        bne mo2
+        lda DSKCNT              ; motor first - the stepper is powered only
+        ora #$0c                ; with the motor running
+        sta DSKCNT
+        ldx #60                 ; let it spin up about 300 ms
+mo1     jsr ms5
+        dex
+        bne mo1
+mo2     lda cur                 ; head position known?
+        bne fmt
+        lda DSKCNT              ; as the DOS ($F37C) - phase 0, then a multiple
+        and #$fc                ; of 4 half steps outwards - then the
+        sta DSKCNT              ; phase fits track 1 (phase 0)
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        lda #88
+        sta tmp
+bu1     jsr stepab
+        dec tmp
+        bne bu1
+        lda #2                  ; only now - stepab counts cur down as well
+        sta cur
+
+; ======================= format =======================
+fmt     lda hoch                ; hoch = 0 - only move to track 18, motor off
+        bne fm0
+        jmp fertig
+fm0     lda id2                 ; second half of the headers - the same for all
+        sta q0
+        lda id1
+        sta q0+1
+        lda #$0f
+        sta q0+2
+        sta q0+3
+        jsr enc4
+        ldx #4
+fg1     lda r0,x
+        sta g2,x
+        dex
+        bpl fg1
+        lda hoch
+        sta spur
+
+sp1     lda spur                ; move the head (without settling)
+        asl
+        jsr fahre
+        lda spur                ; zone and sectors
+        ldx #0
+        ldy #17
+        cmp #31
+        bcs zz
+        inx
+        iny
+        cmp #25
+        bcs zz
+        inx
+        iny
+        cmp #18
+        bcs zz
+        inx
+        ldy #21
+zz      stx zone
+        sty nsek
+        lda gaps,x
+        sta gap
+        lda vor,x
+        sta vorl
+        lda rest,x
+        sta restl
+        txa
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta tmp
+        lda DSKCNT
+        and #$9f
+        ora tmp
+        sta DSKCNT
+        jsr koepfe              ; build the headers (about 25-35 ms) = settle time
+
+        lda #5
+        sta versuch
+        lda #0
+        sta vorst
+; --- write the track
+wspur
+        lda #$ce
+        sta PCR2
+        lda #$ff
+        sta DDRA2
+        lda #0
+        sta ptr
+        lda nsek
+        sta sek
+        lda #$55                ; lead-in - the run-out ends here later
+        ldx vorl
+        clv
+v1      bvc v1
+        clv
+        sta DATA2
+        dex
+        bne v1
+sk      lda #$ff                ; 5 x sync
+        ldx #5
+s1      bvc s1
+        clv
+        sta DATA2
+        dex
+        bne s1
+        ldx #5                  ; header - first half
+        ldy ptr
+s2      bvc s2
+        clv
+        lda KBUF,y
+        sta DATA2
+        iny
+        dex
+        bne s2
+        sty ptr
+        ldx #0                  ; second half (id2, id1, $0F, $0F)
+s2b     bvc s2b
+        clv
+        lda g2,x
+        sta DATA2
+        inx
+        cpx #5
+        bne s2b
+        lda #$55                ; 8 x gap after the header
+        ldx #8
+s3      bvc s3
+        clv
+        sta DATA2
+        dex
+        bne s3
+        lda #$ff                ; 5 x sync
+        ldx #5
+s4      bvc s4
+        clv
+        sta DATA2
+        dex
+        bne s4
+        ldx #0                  ; data block group 0 ($07 $4B $01 $01)
+g0      bvc g0
+        clv
+        lda gra,x
+        sta DATA2
+        inx
+        cpx #5
+        bne g0
+        ldx #63                 ; groups 1-63 ($01 $01 $01 $01)
+s5      bvc s5
+        clv
+s5w     lda #$52
+        sta DATA2
+s5b     bvc s5b
+        clv
+        lda #$d4
+        sta DATA2
+s5c     bvc s5c
+        clv
+        lda #$b5
+        sta DATA2
+s5d     bvc s5d
+        clv
+        lda #$2d
+        sta DATA2
+s5e     bvc s5e
+        clv
+        lda #$4b
+        sta DATA2
+        dex
+        bne s5
+        ldx #0                  ; group 64 ($01, checksum $4A, $00 $00)
+g6      bvc g6
+        clv
+        lda grc,x
+        sta DATA2
+        inx
+        cpx #5
+        bne g6
+        lda #$55                ; gap after the data block (per zone)
+        ldx gap
+s7      bvc s7
+        clv
+        sta DATA2
+        dex
+        bne s7
+        dec sek
+        beq s7z
+        jmp sk
+s7z
+        ldx restl               ; run-out - overwrites the rest of the old track
+r1      bvc r1
+        clv
+        sta DATA2
+        dex
+        bne r1
+s8      bvc s8                  ; shift out the last bytes
+        clv
+s9      bvc s9
+        clv
+        lda #$ee
+        sta PCR2
+        lda #0
+        sta DDRA2
+        jsr pruefe              ; 0 good, 1 too short, 2 too long, 3 unclear, 4 verify
+        beq sp8a
+        sta nst
+        dec versuch
+        beq sp7
+        lda nst
+        cmp #4
+        bne sp4
+#ifdef NAHTLOG
+        jsr nlog
+#endif
+        inc vkor                ; verify - again at once
+        jmp wspur
+sp4
+#ifdef NAHTLOG
+        jsr nlog
+#endif
+        inc kor
+        cmp #2
+        beq sp5
+        cmp #1
+        bne sp6
+        ldy #NSCHR              ; too short - NSCHR bytes more
+        lda vorst
+        cmp #2
+        bne sp4b
+        ldy #NSCHR/2            ; directly after "too long" only half - else there is mostly
+sp4b    tya                     ; just the rest of the own too long try
+        clc
+        adc restl
+        bcs sp7
+        sta restl
+        jmp sp6
+sp5     lda restl               ; too long - NSCHR bytes less, down to 1
+        cmp #2
+        bcc sp7                 ; already 1 - not shorter
+        sbc #NSCHR
+        bcs sp5b
+        lda #1
+sp5b    bne sp5c
+        lda #1
+sp5c    sta restl
+sp6     lda nst
+        sta vorst
+        jmp wspur
+sp7     inc fehl
+        lda spur
+        sta fehlsp
+        cmp #36
+        bcc sp9
+        inc fehl36
+        bcs sp9
+sp8a    lda restl               ; remember the run-out that worked for the zone
+        ldx zone
+        sta rest,x
+sp9     lda spur
+        cmp tief
+        beq fertig
+        bcs sp9d                ; beyond tief - downwards
+        inc spur
+        jmp sp1
+sp9d    dec spur
+        jmp sp1
+
+fertig  lda #0
+        sta erg
+
+ende    lda #36                 ; track 18 - the DOS needs the BAM there
+        jsr fahre
+        jsr ms5
+        lda #18
+        sta DTRACK
+        lda DSKCNT              ; motor and LED as at the start of the measurement (the DOS
+        and #$f3                ; keeps the motor itself - else it reads without spin-up)
+        ora MOTLED
+        sta DSKCNT
+        lda pcralt
+        sta PCR2
+        lda SERIAL              ; DATA released = done
+        and #$fd
+        sta SERIAL
+        cli
+        rts
+
+; --- seam and verify in one revolution, A = result (flags set)
+; 0 good, 1 run-out too short, 2 too long, 3 unclear, 4 verify difference
+pruefe  lda #0
+        sta nst                 ; 1 = something else seen before sector 0
+        lda #4                  ; at most 4 syncs up to sector 0
+        sta sek
+nh1     jsr lies10
+        bcs nh8
+        ldy #0                  ; sector 0?
+        jsr kopfgl
+        beq nh6
+        ldy #5                  ; sector 1?
+        jsr kopfgl
+        bne nh5
+        lda #2                  ; too long
+        rts
+nh5     lda #1
+        sta nst
+        dec sek
+        bne nh1
+nh8     lda #3
+        rts
+nh6     lda nst                 ; sector 0 found - too short?
+        bne nh7
+        lda vfy
+        bne vf
+nh7     rts
+; verify - on with data block 0, then header 1, data block 1 ...
+vf      lda #0
+        sta sek
+        lda #5
+        sta ptr
+        jmp pd
+pk      jsr lies10
+        bcs pf
+        ldy ptr
+        jsr kopfgl
+        bne pf
+        lda ptr
+        clc
+        adc #5
+        sta ptr
+pd      ldy #6                  ; sync of the data block (up to about 14 ms)
+        ldx #0
+pd1     bit DSKCNT
+        bpl pd2
+        dex
+        bne pd1
+        dey
+        bne pd1
+pf      lda #4
+        rts
+pd2     lda DATA2
+        clv
+        ldx #0                  ; group 0
+pd3     bvc pd3
+        clv
+        lda DATA2
+        cmp gra,x
+        bne pf
+        inx
+        cpx #5
+        bne pd3
+        ldx #63                 ; groups 1-63
+pd4     bvc pd4
+        clv
+        lda DATA2
+        cmp #$52
+        bne pf
+pd5     bvc pd5
+        clv
+        lda DATA2
+        cmp #$d4
+        bne pf
+pd6     bvc pd6
+        clv
+        lda DATA2
+        cmp #$b5
+        bne pf
+pd7     bvc pd7
+        clv
+        lda DATA2
+        cmp #$2d
+        bne pf
+pd8     bvc pd8
+        clv
+        lda DATA2
+        cmp #$4b
+        bne pf
+        dex
+        bne pd4
+        ldx #0                  ; group 64
+pd9     bvc pd9
+        clv
+        lda DATA2
+        cmp grc,x
+        bne pf
+        inx
+        cpx #5
+        bne pd9
+        inc sek
+        lda sek
+        cmp nsek
+        bcs pz
+        jmp pk
+pz      lda #0
+        rts
+
+; --- compare lbuf with the header - KBUF from Y (5 bytes), then g2. Z = equal
+kopfgl  ldx #0
+kg1     lda lbuf,x
+        cmp KBUF,y
+        bne kg9
+        iny
+        inx
+        cpx #5
+        bne kg1
+        ldx #0
+kg2     lda lbuf+5,x
+        cmp g2,x
+        bne kg9
+        inx
+        cpx #5
+        bne kg2
+kg9     rts
+
+; --- wait for the next sync (up to about 14 ms), then 10 bytes to lbuf. Carry = no sync
+lies10  ldy #6
+        ldx #0
+li1     bit DSKCNT
+        bpl li2
+        dex
+        bne li1
+        dey
+        bne li1
+        sec
+        rts
+li2     lda DATA2
+        clv
+        ldx #0
+li3     bvc li3
+        clv
+        lda DATA2
+        sta lbuf,x
+        inx
+        cpx #10
+        bne li3
+        clc
+        rts
+
+gra     .byt $55,$dd,$b5,$2d,$4b    ; GCR data block group 0
+grc     .byt $52,$dd,$a5,$29,$4a    ; GCR data block group 64
+
+; --- first halves of the headers of the track in GCR to KBUF ($08, checksum, sector, track)
+koepfe  lda #0
+        sta sek
+        sta ptr
+kf1     lda #$08
+        sta q0
+        lda sek
+        sta q0+2
+        lda spur
+        sta q0+3
+        lda sek
+        eor spur
+        eor id1
+        eor id2
+        sta q0+1
+        jsr enc4
+        ldy ptr
+        ldx #0
+kf2     lda r0,x
+        sta KBUF,y
+        iny
+        inx
+        cpx #5
+        bne kf2
+        sty ptr
+        inc sek
+        lda sek
+        cmp nsek
+        bcc kf1
+        rts
+
+; --- 4 bytes q0..q3 to GCR in r0..r4
+enc4    ldy #0
+en1     lda q0,y
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr en5
+        lda q0,y
+        and #$0f
+        jsr en5
+        iny
+        cpy #4
+        bne en1
+        rts
+en5     tax
+        lda gcrtab,x
+        asl
+        asl
+        asl
+        ldx #5
+en6     asl
+        rol r0+4
+        rol r0+3
+        rol r0+2
+        rol r0+1
+        rol r0
+        dex
+        bne en6
+        rts
+
+gcrtab  .byt $0a,$0b,$12,$13,$0e,$0f,$16,$17,$09,$19,$1a,$1b,$0d,$1d,$1e,$15
+
+; ======================= head =======================
+; A = half track, without settling
+fahre   sta tmp
+fa1     lda cur
+        cmp tmp
+        beq fa9
+        bcc fa2
+        jsr stepab
+        jmp fa1
+fa2     jsr stepauf
+        jmp fa1
+fa9     rts
+
+stepauf inc cur
+        lda DSKCNT
+        tay
+        iny
+        jmp step
+stepab  dec cur
+        lda DSKCNT
+        tay
+        dey
+step    tya
+        and #3
+        sta ztmp
+        lda DSKCNT
+        and #$fc
+        ora ztmp
+        sta DSKCNT
+        txa
+        pha
+        jsr ms5
+        pla
+        tax
+        rts
+
+ms5     ldy #0                  ; about 5 ms
+m51     nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        dey
+        bne m51
+        rts
+
+ztmp    .byt 0
+ende_code               ; must stay below $07E0 (checked by the build script)
+
+#ifdef NAHTLOG
+; --- note the result of the check (1..4) in NLOG for the track, A unchanged
+nlog    sta ntmp
+        tay
+        ldx spur
+        cpx #17                 ; tracks 1-16 only
+        bcs nl9
+        lda nbit-1,y
+        ora NLOG-1,x
+        sta NLOG-1,x
+        and #$0f
+        cmp #$0f
+        beq nl9
+        inc NLOG-1,x
+nl9     lda ntmp
+        rts
+nbit    .byt $40, $80, $20, $10
+#endif

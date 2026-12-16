@@ -1,0 +1,1663 @@
+; RFDC - quick format and deep clean (C64 side)
+#include "stamp.inc"            ; STAMP - build stamp (from build.sh)
+; Uses c64/drv.inc (talking to the drive), c64/devices.inc (find KFF2 and 1541),
+; c64/number.inc (arithmetic, output),
+; drive/measure.a65 (measurement, stays on track 18), drive/quickformat.a65.
+; Sequence - name/ID, write protection, measurement on track 18 (pre-check - if it fails
+; the disk is unusable), gaps (C64), format 1..35 forward (seam and verify of every
+; track in the drive),
+; BAM and directory through the DOS (I0, set the format mark 'A', U2), times,
+; optionally check all sectors (U1).
+; Build with build.sh (needs measure.bin, sf.bin in the build directory).
+; DEEPCLEAN - the tool RFDC-DEEPCLEAN (sets WERKZEUG) - before the measurement erase
+; tracks 1-40.5 with half tracks (drive/deepclean.a65, ends with a bump and the head on
+; 18), then format 1..40 in one pass with verify (the module counts errors from 36
+; separately). Usable if 1-35 have no errors; 36-40 without errors too gives a hint.
+; Not erased beyond 40.5 - some heads hit the stop beyond track 41.
+; Build with -DDEEPCLEAN=1 -DWERKZEUG=1 (needs dc.bin as well).
+; WERKZEUG - the tool RFDC-FORMAT - without the check of all sectors and without the
+; photo hint; AGAIN formats with the same settings (name, ID, verify) and only asks
+; for the next disk.
+
+#ifdef KOPIE
+; KOPIE - format part of the copier (c64/copy/copy.a65), runs at $8200 (copied there by
+; the copier). Entry table
+; $8200 kgeraete  find KFF2 and 1541 (before every SETLFS of the caller) -> A = 1541,
+; Carry = no 1541
+; $8203 ksid      source ID - I0, ID from $12/$13 of the drive (channel 15 is open)
+; $8206 kziel     target disk - key, write protection, format if A = 1 (F) or
+; if I0 fails (unformatted). Carry = cancelled/error
+; The caller opens and closes channel 15.
+        * = $8200
+        jmp kgeraete
+        jmp ksid
+        jmp kziel
+        jmp ksetid              ; $8209 A = ID1, X = ID2 (image from the REU, instead of ksid)
+        jmp kgetid              ; $820C -> A = ID1, X = ID2 (source ID for the info block)
+        jmp kreu                ; $820F A = "G" (capture -> G64) / "A" (G64 -> capture)
+                                ; to the KFF2, C = 1 without KFF2 or on error
+        jmp ksave               ; $8212 save the G64 in the REU to SD (/RFDC/, enter a name)
+        jmp kload               ; $8215 key I - load an image from SD (C = 1 cancelled)
+        jmp kkff                ; $8218 A = KFF2 device (0 = none)
+        jmp kfdev               ; $821B A = device of the 1541 (write job from the KFF2 menu)
+
+kgeraete jsr gstart
+        jsr geraete
+        lda fdev
+        rts
+
+ksetid  sta id1
+        stx id2
+        rts
+kgetid  lda id1
+        ldx id2
+        rts
+kkff    lda kdev
+        rts
+kfdev   sta fdev
+        rts
+; --- command R-G / R-A to the KFF2
+kreu    sta kcb+2
+        lda #"R"
+        sta kcb
+        lda #"-"
+        sta kcb+1
+        lda #3
+        sta kcl
+        jsr kcmd
+        bcs kre9
+        lda dst
+        bne kre9
+        clc
+        rts
+kre9    sec
+        rts
+
+; --- command kcb (kcl bytes) to the KFF2 (own file 14 - channel 15 of the 1541 stays
+; open), message -> dsts, number -> dst. C = 1 without KFF2 or if it does not answer
+kcmd    lda kdev
+        beq kc9
+        lda #14
+        ldx kdev
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        bcs kc8
+        ldx #14
+        jsr CHKOUT
+        bcs kc8
+        ldy #0
+kc1     cpy kcl
+        beq kc2
+        lda kcb,y
+        jsr CHROUT
+        iny
+        bne kc1
+kc2     jsr CLRCHN
+        ldx #14
+        jsr CHKIN
+        ldy #0
+kc3     jsr CHRIN               ; message up to CR
+        cmp #13
+        beq kc4
+        cpy #40
+        bcs kc3a
+        sta dsts,y
+        iny
+kc3a    lda $90
+        beq kc3
+kc4     lda #0
+        sta dsts,y
+        jsr CLRCHN
+        lda #14
+        jsr CLOSE
+        lda dsts                ; two digits -> dst
+        and #$0f
+        asl
+        sta dst
+        asl
+        asl
+        clc
+        adc dst
+        sta dst
+        lda dsts+1
+        and #$0f
+        clc
+        adc dst
+        sta dst
+        clc
+        rts
+kc8     jsr CLRCHN
+        lda #14
+        jsr CLOSE
+kc9     sec
+        rts
+; --- append to kcb - A character / text at (pp)
+kput    stx kxt
+        ldx kcl
+        sta kcb,x
+        inc kcl
+        ldx kxt
+        rts
+
+; --- save the G64 in the REU to SD - default disk name (R-N), folder /RFDC/, as D64
+; if lossless, else G64 (status 75); exists (63) -> append -2 .. -9
+ksave   ldx #3                  ; default from R-N ("00,NAME")
+        stx kcl
+kv0     lda krn-1,x
+        sta kcb-1,x
+        dex
+        bne kv0
+        lda #0
+        sta elen
+        jsr kcmd
+        bcs kvn
+        lda dst
+        bne kvn
+        ldx #0
+kv1     lda dsts+3,x
+        beq kv2
+        sta ebuf,x
+        inx
+        cpx #16
+        bne kv1
+        beq kv2
+kvn     ldx #0
+kv2     stx elen
+        jsr prt
+        .byt 13, "SAVE (RETURN WITHOUT NAME = NO)", 13
+        .byt "NAME WITHOUT .D64/.G64 (RFDC PICKS)", 13, "/RFDC/", 0
+        lda #20
+        jsr eingabv
+        ldx elen                ; drop a typed extension .D64 / .G64
+        cpx #5
+        bcc kvx
+        lda ebuf-4,x
+        cmp #"."
+        bne kvx
+        lda ebuf-2,x
+        cmp #"6"
+        bne kvx
+        lda ebuf-1,x
+        cmp #"4"
+        bne kvx
+        lda ebuf-3,x
+        cmp #"D"
+        beq kvx1
+        cmp #"G"
+        bne kvx
+kvx1    txa
+        sec
+        sbc #4
+        sta elen
+kvx     lda elen
+        bne kv3
+        rts
+kv3     lda #"D"                ; D64 first
+        sta kext
+        lda #"0"
+        sta knr
+kv4     ldx #0                  ; R-S - /RFDC/<name>[-n].<ext>
+        stx kcl
+kv5     lda krs,x
+        beq kv6
+        jsr kput
+        inx
+        bne kv5
+kv6     ldx #0
+kv7     cpx elen
+        beq kv8
+        lda ebuf,x
+        jsr kput
+        inx
+        bne kv7
+kv8     lda knr
+        cmp #"0"
+        beq kv9
+        lda #"-"
+        jsr kput
+        lda knr
+        jsr kput
+kv9     lda #"."
+        jsr kput
+        lda kext
+        jsr kput
+        lda #"6"
+        jsr kput
+        lda #"4"
+        jsr kput
+        jsr kcmd
+        bcs kvf
+        lda dst
+        beq kvok
+        cmp #75                 ; not lossless -> G64
+        bne kv10
+        lda kext
+        cmp #"G"
+        beq kvf
+        lda #"G"
+        sta kext
+        jmp kv4
+kv10    cmp #63                 ; exists -> next number
+        bne kvf
+        lda knr
+        cmp #"0"
+        bne kv11
+        lda #"1"
+        sta knr
+kv11    inc knr
+        lda knr
+        cmp #"9"+1
+        bne kv4
+kvf     jsr prt
+        .byt 18, "NOT SAVED", 146, " ", 0
+        jsr kvdsts
+        jmp kvra
+kvok    jsr prt
+        .byt "SAVED AS ", 0
+        ldx #4                  ; name from the command (after "R-S")
+kvo1    cpx kcl
+        beq kvo2
+        lda kcb,x
+        jsr CHROUT
+        inx
+        bne kvo1
+kvo2    lda #13
+        jsr CHROUT
+kvra    lda #"A"                ; the D64 check uses the upper half of the REU -
+        jmp kreu                ; rebuild the capture from the G64
+kvdsts  ldx #0                  ; message of the KFF2
+kvd1    lda dsts,x
+        beq kvd2
+        jsr CHROUT
+        inx
+        bne kvd1
+kvd2    lda #13
+        jmp CHROUT
+
+; --- key I - load an image from SD (default /RFDC/). RETURN with a folder or empty = what
+; is in the REU. C = 1 - loading failed
+kload   lda kdev
+        bne kl0
+        clc
+        rts
+kl0     jsr prt
+        .byt 13, "IMAGE (RETURN ON FOLDER = REU CONTENT)", 13, 0
+klneu   ldx #6                  ; default "/RFDC/" - also after an error
+        stx elen
+kl1     lda krs+3,x
+        sta ebuf-1,x
+        dex
+        bne kl1
+        lda #38
+        jsr eingabv
+        ldx elen
+        beq kl9
+        lda ebuf-1,x
+        cmp #"/"
+        beq kl9
+        lda #"R"
+        sta kcb
+        lda #"-"
+        sta kcb+1
+        lda #"L"
+        sta kcb+2
+        lda #":"
+        sta kcb+3
+        ldx #0
+kl2     lda ebuf,x
+        sta kcb+4,x
+        inx
+        cpx elen
+        bne kl2
+        txa
+        clc
+        adc #4
+        sta kcl
+        jsr prt
+        .byt "LOADING ...", 13, 0
+        jsr kcmd
+        bcs kl8
+        lda dst
+        bne kl8
+kl9     clc                     ; loaded or REU contents
+        rts
+kl8     jsr prt
+        .byt 18, "NOT LOADED", 146, " ", 0
+        jsr kvdsts
+        lda #0                  ; leave the message for ~2 s (or until a key)
+        sta $c6
+        lda JIFFY
+        clc
+        adc #120
+        sta kwt
+kl8a    jsr GETIN
+        bne kl8b
+        lda JIFFY
+        cmp kwt
+        bne kl8a
+kl8b    sec                     ; cursor line now - 3 = input line (then "LADE ...",
+        jsr PLOT                ; message); clear these three lines
+        txa
+        sec
+        sbc #3
+        sta kzl
+        ldy #3
+kl8c    ldx kzl                 ; line in screen memory ($0400 + 40 * line)
+        lda #0
+        sta kpt
+        lda #4
+        sta kpt+1
+kl8d    dex
+        bmi kl8e
+        clc
+        lda kpt
+        adc #40
+        sta kpt
+        bcc kl8d
+        inc kpt+1
+        bcs kl8d
+kl8e    tya
+        pha
+        ldy #39
+        lda #32
+kl8f    sta (kpt),y
+        dey
+        bpl kl8f
+        pla
+        tay
+        inc kzl
+        dey
+        bne kl8c
+        lda kzl                 ; cursor to the start of the input line
+        sec
+        sbc #3
+        tax
+        sta kzl
+        ldy #0
+        clc
+        jsr PLOT
+        jmp klneu
+
+krn     .byt "R-N"
+krs     .byt "R-S:/RFDC/", 0
+kext    .byt "D"
+knr     .byt "0"
+kpt     = $fb                   ; pointer screen line (kload)
+PLOT    = $fff0
+kcl     .byt 0
+kwt     .byt 0
+kzl     .byt 0
+kxt     .byt 0
+kcb     .dsb 64, 0
+ksid    jsr dcmd
+        .byt "I0", 0
+        jsr rdid
+        lda buf
+        sta id1
+        lda buf+1
+        sta id2
+        rts
+rdid    lda #<$0012             ; ID of the disk after I0 ($12/$13) -> buf
+        sta dad
+        lda #>$0012
+        sta dad+1
+        lda #2
+        jmp mrbuf
+
+kziel   sta kforce
+        tsx
+        stx ksp
+        cli
+        bit kforce              ; bit 7 - target is already inserted (job from the KFF2 menu)
+        bpl kz1
+        lda kforce
+        and #$7f
+        sta kforce
+        jmp st6
+kz1     jsr prt
+        .byt 13, "INSERT THE TARGET DISK - PRESS A KEY", 13, "(RUN/STOP = ABORT)", 13, 0
+        lda kdev                ; with KFF2 - save the image before writing
+        beq kz1a
+        jsr prt
+        .byt "S = SAVE AS IMAGE ON SD (NO WRITE)", 13, 0
+kz1a    lda #0                  ; flush the keyboard buffer - only keys after the message count
+        sta $c6
+kz2     jsr GETIN
+        beq kz2
+        cmp #3
+        bne kz2s
+        jmp schluss
+kz2s    cmp #"S"
+        bne kz3
+        lda kdev
+        beq kz3
+        jsr ksave               ; then the capture again in the REU (R-A), message again
+        jmp kz1
+kz3     lda JIFFY               ; wait 3 s - lever closed, the write protect
+        clc                     ; light barrier settles
+        adc #180
+kz4     cmp JIFFY
+        bne kz4
+        jmp st6
+#else
+        * = $07ff
+        .word $0801             ; load address (PRG)
+        .word bnext, 10
+        .byt $9e, "2061", 0
+bnext   .word 0
+#ifdef WERKZEUG
+#ifdef DEEPCLEAN
+        jmp start             ; $080D - KFFU table for the KFF2 menu (folder utilities)
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC deep clean", 0
+#else
+        jmp start             ; $080D - KFFU table for the KFF2 menu (folder utilities)
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC format", 0
+#endif
+#else
+        jmp start             ; $080D - plain build (test program)
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "T3", 0
+#endif
+
+start   jsr gstart          ; remember the load device (before every SETLFS)
+        lda #0
+        sta $d020
+        sta $d021
+        jsr prt
+#ifdef DEEPCLEAN
+#ifdef NAHTLOG
+        .byt 147, 5, "RFDC DEEPCLEAN SEAM LOG ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+#else
+        .byt 147, 5, "RFDC DEEPCLEAN ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+#endif
+#else
+#ifdef WERKZEUG
+        .byt 147, 5, "RFDC QUICK FORMAT ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+#else
+        .byt 147, 5, "RFDC - TEST 3 - QUICK FORMAT", 13, 13, 0
+#endif
+#endif
+        ldx #0                  ; defaults
+st1     lda nvor,x
+        sta name,x
+        inx
+        cpx #16
+        bne st1
+#ifdef WERKZEUG
+        lda #11                 ; default "1541 FORMAT", ID "64"
+        sta nlen
+        lda #"6"
+        sta id1
+        lda #"4"
+        sta id2
+#else
+        lda #9
+        sta nlen
+        lda #"9"
+        sta id1
+        lda #"R"
+        sta id2
+#endif
+        jsr prt
+#ifdef WERKZEUG
+        .byt "NAME (RETURN = 1541 FORMAT)", 13, 0
+#else
+        .byt "NAME (RETURN = RFDC TEST)", 13, 0
+#endif
+        lda #16
+        jsr eingabe
+        lda elen
+        beq st3
+        sta nlen
+        ldx #0
+st2     lda ebuf,x
+        sta name,x
+        inx
+        cpx elen
+        bne st2
+st3     jsr prt
+#ifdef WERKZEUG
+        .byt 13, "ID (RETURN = 64)", 13, 0
+#else
+        .byt 13, "ID (RETURN = 9R)", 13, 0
+#endif
+        lda #2
+        jsr eingabe
+        lda elen
+        cmp #2
+        bne st4
+        lda ebuf
+        sta id1
+        lda ebuf+1
+        sta id2
+st4
+        jsr prt
+        .byt 13, 0
+runde                           ; no safety question - starts at once
+st5
+#endif
+        jsr geraete         ; find KFF2 and 1541 (sets fdev)
+        bcc st5a
+        jmp schluss
+st5a    jsr dopen
+        bcc st6
+        jsr prt
+        .byt 18, "DRIVE NOT RESPONDING", 146, 13, 0
+        jmp schluss
+st6     jsr uhran
+        lda #<$1c00             ; write protection
+        sta dad
+        lda #>$1c00
+        sta dad+1
+        jsr mrbuf1
+        lda buf
+        and #$10
+        bne st7
+        jsr prt
+        .byt 18, "WRITE PROTECTED", 146, 13, 0
+#ifdef KOPIE
+        jmp kz1
+#endif
+        jmp schluss
+
+st7     jsr zeit
+        sta t0
+        stx t0+1
+#ifdef KOPIE
+        jsr dcmd                ; formatted? (I0 reads the BAM)
+        .byt "I0", 0
+        lda dst                 ; unformatted (or unreadable) - own format pass,
+        bne kz5u                ; only the format module measures the speed (no headers)
+        lda kforce
+        bne kz5
+        jsr rdid                ; another ID than the source -> quick format (source ID);
+        lda buf                 ; the blocks are found by the header checksum
+        cmp id1
+        bne kz5
+        lda buf+1
+        cmp id2
+        bne kz5
+        jsr prt
+        .byt "TARGET HAS THE SOURCE ID - KEEP HEADERS", 13, 0
+        ldx #0                  ; X = 0 - keep the headers
+        clc
+        rts
+#ifndef KFORMAT
+; Format in the write job - the drive formats every track directly before writing
+; (one revolution, headers with the source ID), no separate pass.
+; X = 1 to the copier (ffrc). No own format check - errors show in the verify.
+kz5     jsr prt
+        .byt "FORMAT WHILE WRITING (ID ", 0
+        lda id1
+        jsr CHROUT
+        lda id2
+        jsr CHROUT
+        jsr prt
+        .byt ")", 13, 0
+        ldx #1
+        clc
+        rts
+#else
+kz5
+#endif
+kz5u    jsr prt
+        .byt 147, "FORMATTING THE TARGET (ID ", 0
+        lda id1
+        jsr CHROUT
+        lda id2
+        jsr CHROUT
+        jsr prt
+        .byt ")", 13, 0
+#endif
+#ifdef DEEPCLEAN
+#ifdef NAHTLOG
+        lda #10                 ; seam log build - erase only tracks 1-10.5
+        sta dbis
+#endif
+        jsr deep
+        bcc st8
+        jmp lwfehl
+st8
+#endif
+
+; ---------- measurement
+        jsr prt
+        .byt "LOADING DRIVE CODE ...", 13, 0
+        lda #1                  ; bleib = 1 (in the copy in the C64)
+        sta messbin+3
+#ifdef DEEPCLEAN
+        lda #36                 ; vonhs - erasing has bumped and counted the head
+#else                           ; to track 18 itself
+        lda #0                  ; vonhs = 0 - unknown, drive/measure.a65 bumps
+#endif
+        sta messbin+4
+        lda #<messbin
+        sta src
+        lda #>messbin
+        sta src+1
+        lda #<$0300
+        sta dad
+        lda #>$0300
+        sta dad+1
+        lda #<(messend-messbin)
+        sta dlen
+        lda #>(messend-messbin)
+        sta dlen+1
+        jsr mw
+        lda #36                 ; track 18 - pre-check, without a usable track 18 (BAM,
+        sta hs                  ; directory) the rest is not worth it
+ms1     lda hs                  ; ziel ($0600)
+        sta buf
+        lda #<$0600
+        ldx #>$0600
+        jsr mwbuf1
+        lda #<$0300
+        sta dad
+        lda #>$0300
+        sta dad+1
+        jsr me
+        lda #10
+        jsr warte
+        bcc ms2
+        jmp lwfehl
+ms2     lda #<$0601             ; erg, minb, maxb, flag
+        sta dad
+        lda #>$0601
+        sta dad+1
+        lda #4
+        jsr mrbuf
+        lda #<$0605             ; half track
+        sta dad
+        lda #>$0605
+        sta dad+1
+        jsr mrbuf1x
+        lda buf+4
+        sta curhs
+        lda buf
+        beq ms3
+        lda hs
+        cmp #36
+        bne ms2f
+        lda buf+4               ; second try on 18.5 - head is at buf+4
+        sta buf
+        lda #<$0304
+        ldx #>$0304
+        jsr mwbuf1
+        inc hs
+        jmp ms1
+ms2f    jsr prt
+        .byt 18, "TRACK 18 FAILED - DISK DEFECTIVE", 146, 13, 0
+        jmp parken
+ms3     lda #<$0610
+        sta dad
+        lda #>$0610
+        sta dad+1
+        lda #<werte
+        sta src
+        lda #>werte
+        sta src+1
+        lda #12
+        sta dlen
+        jsr mr
+        jsr minmax
+        lda nmin
+        sta nn
+        lda nmin+1
+        sta nn+1
+        jsr usec
+        ldx #2
+ms4     lda d0,x
+        sta ta,x
+        dex
+        bpl ms4
+        lda nmax
+        sta nn
+        lda nmax+1
+        sta nn+1
+        jsr usec
+        ldx #2
+ms5     lda d0,x
+        sta tb,x
+        dex
+        bpl ms5
+        jsr prt
+        .byt "SPEED ", 0
+        jsr cptb
+        jsr rpm100
+        jsr prpm
+        jsr prt
+        .byt " - ", 0
+        jsr cpta
+        jsr rpm100
+        jsr prpm
+        jsr prt
+        .byt " RPM", 13, 0
+#ifdef WERKZEUG
+        lda ta                  ; shortest revolution < 196721 us (305 rpm)?
+        cmp #$71
+        lda ta+1
+        sbc #$00
+        lda ta+2
+        sbc #$03
+        bcc rpmw
+        lda #$7e                ; longest revolution > 203390 us (295 rpm)?
+        cmp tb
+        lda #$1a
+        sbc tb+1
+        lda #$03
+        sbc tb+2
+        bcs rpmok
+rpmw    jsr prt
+        .byt "NOTE - DRIVE SPEED OUTSIDE 295-305 RPM", 13, 0
+rpmok
+#endif
+        jsr gaps
+        bcc ms6
+        jsr prt
+        .byt 18, "FORMATTING NOT POSSIBLE", 146, 13, "(SPEED TOO HIGH OR UNSTABLE)", 13, 0
+        jmp parken
+ms6
+
+; ---------- format - forward from track 1 (the head is on 18 after the measurement)
+        lda #1
+        sta pbuf
+#ifdef DEEPCLEAN
+#ifdef NAHTLOG
+        lda #10                 ; seam log build - only tracks 1-10 (the corrections happen there)
+#else
+        lda #40                 ; deep clean - 1..40 in one pass
+#endif
+#else
+        lda #35
+#endif
+        sta pbuf+1
+        jsr fstart
+        bcc fo1
+        jmp lwfehl
+fo1     jsr zeit
+        sec
+        sbc t1
+        sta d0
+        txa
+        sbc t1+1
+        sta d0+1
+        jsr prt
+        .byt "FORMAT ", 0
+        jsr pzeit
+        jsr prt
+        .byt " S", 13, 0
+        lda #<$07f3             ; seam corrections, tracks with errors, last, verify retries
+        sta dad
+        lda #>$07f3
+        sta dad+1
+        lda #5                  ; + $07F7 tracks with errors from 36
+        jsr mrbuf
+        jsr prt
+        .byt "SEAM CORRECTIONS ", 0
+        lda buf
+        jsr pnum8
+        lda #13
+        jsr CHROUT
+#ifdef NAHTLOG
+        jsr nahtaus             ; seam log build - corrections per track, run-out per zone
+#endif
+        lda vfy                 ; check while formatting (not the verify of the copy)
+        beq fo1b
+        lda buf+1               ; "FORMAT OK" only without tracks with errors
+        bne fo1x
+        jsr prt
+        .byt "FORMAT OK, ", 0
+fo1x    jsr prt
+        .byt "RETRIES ", 0
+        lda buf+3
+        jsr pnum8
+        lda #13
+        jsr CHROUT
+fo1b    lda buf+1
+        beq fo2
+        jsr prt
+        .byt 18, "TRACKS WITH ERRORS ", 0
+        lda buf+1
+        jsr pnum8
+        jsr prt
+        .byt " (TRACK ", 0
+        lda buf+2
+        jsr pnum8
+        jsr prt
+        .byt ")", 146, 13, 0
+fo2
+#ifdef KOPIE
+        lda buf+1               ; tracks with errors
+        beq kz6
+        jmp schluss
+kz6     ldx #0                  ; already formatted - not again in the write job
+        clc
+        rts
+#endif
+#ifdef DEEPCLEAN
+        lda buf+4               ; errors 36-40 and 1-35 separately
+        sta f3640
+        lda buf+1
+        sec
+        sbc buf+4
+        sta f0135
+#endif
+#ifdef NAHTLOG
+        jmp schluss             ; seam log build - track 18 is not formatted, no BAM
+#endif
+
+; ---------- BAM and directory
+        jsr prt
+        .byt "BAM AND DIRECTORY ...", 13, 0
+        jsr dcmd
+        .byt "I0", 0
+        lda #"A"                ; DOS format mark in the BAM buffer and in $0101
+        sta buf
+        lda #<$0702
+        ldx #>$0702
+        jsr mwbuf1
+        lda #<$0101
+        ldx #>$0101
+        jsr mwbuf1
+        jsr bambau
+        lda #2
+        ldx fdev
+        ldy #2
+        jsr SETLFS
+        lda #1
+        ldx #<raute
+        ldy #>raute
+        jsr SETNAM
+        jsr OPEN
+        jsr dcmd
+        .byt "B-P:2 0", 0
+        lda #<bam
+        ldx #>bam
+        jsr send2
+        jsr dcmd
+        .byt "U2:2 0 18 0", 0
+        lda dst
+        bne bafehl
+        ldx #0                  ; directory - 00 FF, rest 0
+        txa
+ba1     sta bam,x
+        inx
+        bne ba1
+        lda #$ff
+        sta bam+1
+        jsr dcmd
+        .byt "B-P:2 0", 0
+        lda #<bam
+        ldx #>bam
+        jsr send2
+        jsr dcmd
+        .byt "U2:2 0 18 1", 0
+        lda dst
+        bne bafehl
+        lda #2
+        jsr CLOSE
+        jsr dcmd
+        .byt "I0", 0
+        jsr prt
+        .byt "I0: ", 0
+        jsr pstat
+        lda dst
+        beq ba2
+bafehl  lda #2
+        jsr CLOSE
+        jsr prt
+        .byt 18, "BAM/DIRECTORY FAILED", 146, 13, 0
+        jsr pstat
+        jmp schluss
+ba2     jsr zeit
+        sec
+        sbc t0
+        sta d0
+        txa
+        sbc t0+1
+        sta d0+1
+        jsr prt
+        .byt "TOTAL ", 0
+        jsr pzeit
+        jsr prt
+        .byt " S", 13, 13, 0
+#ifdef DEEPCLEAN
+        lda f0135
+        beq de1
+        jsr prt
+        .byt 18, "DISK UNUSABLE", 146, 13, "(ERRORS ON TRACKS 1-35)", 13, 0
+        jmp schluss
+de1     jsr prt
+        .byt 18, "DISK USABLE", 146, 13, "(TRACKS 1-35 WITHOUT ERRORS)", 13, 0
+        lda f3640
+        bne de2
+        jsr prt
+        .byt "TRACKS 36-40 WITHOUT ERRORS TOO -", 13, "ALSO FIT FOR 40 TRACKS.", 13, 0
+        jmp schluss
+de2     jsr prt
+        .byt "TRACKS 36-40 WITH ERRORS", 13, "(DOES NOT MATTER FOR 35 TRACKS).", 13, 0
+        jmp schluss
+#endif
+
+; ---------- check
+#ifdef WERKZEUG
+        jmp schluss
+#endif
+        jsr prt
+        .byt "CHECK ALL SECTORS (Y/N)?", 13, 0
+        jsr janein
+        bcs pr0
+        jmp ende
+pr0
+        jsr pruefe
+        jmp ende
+
+; ---------- error paths
+lwfehl  jsr prt
+        .byt 18, "DRIVE NOT RESPONDING", 146, 13, 0
+        jmp schluss
+parken  lda #0                  ; format module only to move back
+        sta pbuf
+        jsr fstart
+        jmp schluss
+
+ende    jsr prt
+        .byt "PLEASE TAKE A PHOTO OF THE SCREEN.", 13, 0
+#ifdef KOPIE
+schluss ldx ksp                 ; back to the copier, Carry = cancelled/error
+        txs
+        sec
+        rts
+#else
+schluss jsr dclose
+#endif
+#ifndef KOPIE
+        jsr prt
+        .byt 13, "ANOTHER DISK - INSERT IT, THEN Y", 13, "(N = END)", 13, 0
+        jsr janein
+        bcc sc1
+#ifdef WERKZEUG
+        jsr prt                 ; same settings, next disk
+#ifdef DEEPCLEAN
+        .byt 147, "RFDC DEEPCLEAN ", STAMP, 13, 13, "NAME ", 0
+#else
+        .byt 147, "RFDC QUICK FORMAT ", STAMP, 13, 13, "NAME ", 0
+#endif
+        ldx #0
+sc2     cpx nlen
+        beq sc3
+        lda name,x
+        jsr CHROUT
+        inx
+        jmp sc2
+sc3     jsr prt
+        .byt "  ID ", 0
+        lda id1
+        jsr CHROUT
+        lda id2
+        jsr CHROUT
+        jsr prt
+        .byt "  VERIFY ", 0
+        lda vfy
+        beq sc4
+        jsr prt
+        .byt "YES", 13, 13, 0
+        jmp runde
+sc4     jsr prt
+        .byt "NO", 13, 13, 0
+        jmp runde
+#else
+        jmp start
+#endif
+sc1     rts
+#endif
+
+; ======================= subroutines =======================
+
+
+; --- load and start the format module (pbuf = high, pbuf+1 = low), Carry = drive hangs
+fstart  jsr prt
+        .byt "LOADING FORMAT MODULE ...", 13, 0
+        lda #<fmtbin
+        sta src
+        lda #>fmtbin
+        sta src+1
+        lda #<$0300
+        sta dad
+        lda #>$0300
+        sta dad+1
+        lda #<(fmtend-fmtbin)
+        sta dlen
+        lda #>(fmtend-fmtbin)
+        sta dlen+1
+        jsr mw
+        lda id1
+        sta pbuf+2
+        lda id2
+        sta pbuf+3
+        ldx #3
+fs1     lda gap,x
+        sta pbuf+4,x
+        lda vor,x
+        sta pbuf+8,x
+        lda rest,x
+        sta pbuf+12,x
+        dex
+        bpl fs1
+        lda curhs
+        sta pbuf+16
+        lda #<pbuf
+        sta src
+        lda #>pbuf
+        sta src+1
+        lda #<$07e0
+        sta dad
+        lda #>$07e0
+        sta dad+1
+        lda vfy                 ; verify on/off
+        sta pbuf+17
+        lda #18
+        sta dlen
+        lda #0
+        sta dlen+1
+        jsr mw
+        lda pbuf
+        beq fs2
+        jsr prt
+        .byt "FORMATTING ", 0
+        lda pbuf
+        jsr pnum8
+        jsr prt
+        .byt " TO ", 0
+        lda pbuf+1
+        jsr pnum8
+        jsr prt
+        .byt " ...", 13, 0
+fs2     jsr zeit
+        sta t1
+        stx t1+1
+        lda #<$0300
+        sta dad
+        lda #>$0300
+        sta dad+1
+        jsr me
+        lda #40
+        jmp warte
+
+; --- read all sectors with U1
+pruefe  jsr prt
+        .byt "CHECKING ALL SECTORS ...", 13, 0
+        jsr zeit
+        sta t1
+        stx t1+1
+        lda #0
+        sta nfe
+        lda #2
+        ldx fdev
+        ldy #2
+        jsr SETLFS
+        lda #1
+        ldx #<raute
+        ldy #>raute
+        jsr SETNAM
+        jsr OPEN
+        lda #1
+        sta tr
+pu1     lda tr
+        jsr nsek
+        sta sm
+        lda #0
+        sta se
+pu2     ldx #0                  ; "U1 -2 0 tr se"
+pu3     lda u1txt,x
+        sta cbuf,x
+        inx
+        cpx #7
+        bne pu3
+        stx cblen
+        lda tr
+        jsr cbnum
+        lda #" "
+        ldx cblen
+        sta cbuf,x
+        inc cblen
+        lda se
+        jsr cbnum
+        jsr dsend
+        lda dst
+        beq pu4
+        inc nfe
+        jsr prt
+        .byt 13, 18, "ERROR ", 0
+        lda dst
+        jsr pnum8
+        jsr prt
+        .byt " TRACK ", 0
+        lda tr
+        jsr pnum8
+        jsr prt
+        .byt " SECTOR ", 0
+        lda se
+        jsr pnum8
+        jsr prt
+        .byt 146, 13, 0
+pu4     inc se
+        lda se
+        cmp sm
+        bne pu2
+        lda #"."
+        jsr CHROUT
+        inc tr
+        lda tr
+        cmp #36
+        beq pu6
+        jmp pu1
+pu6     lda #2
+        jsr CLOSE
+        jsr zeit
+        sec
+        sbc t1
+        sta d0
+        txa
+        sbc t1+1
+        sta d0+1
+        jsr prt
+        .byt 13, "CHECKED IN ", 0
+        jsr pzeit
+        jsr prt
+        .byt " S, ", 0
+        lda nfe
+        jsr pnum8
+        jsr prt
+        .byt " ERRORS", 13, 0
+        lda nfe
+        bne pu5
+        jsr prt
+        .byt 18, "FORMAT OK", 146, 13, 0
+pu5     rts
+
+u1txt   .byt "U1:2 0 "
+
+; --- append the number 0..99 as decimal to cbuf
+cbnum   ldx #0
+cn1     cmp #10
+        bcc cn2
+        sbc #10
+        inx
+        jmp cn1
+cn2     pha
+        txa
+        beq cn3
+        ora #"0"
+        ldx cblen
+        sta cbuf,x
+        inc cblen
+cn3     pla
+        ora #"0"
+        ldx cblen
+        sta cbuf,x
+        inc cblen
+        rts
+
+; --- sectors per track (A = track) -> A, X = index for b2tab
+nsek    ldx #0
+        cmp #31
+        bcs ns1
+        inx
+        cmp #25
+        bcs ns1
+        inx
+        cmp #18
+        bcs ns1
+        inx
+ns1     lda nstab,x
+        rts
+
+; --- build the BAM in bam
+bambau  ldx #0
+        txa
+bb0     sta bam,x
+        inx
+        bne bb0
+        lda #18
+        sta bam
+        lda #1
+        sta bam+1
+        lda #"A"
+        sta bam+2
+        lda #1
+        sta tr
+        lda #4
+        sta bp
+bb1     lda tr
+        jsr nsek
+        ldy bp
+        sta bam,y
+        lda b2tab,x
+        sta bam+3,y
+        lda #$ff
+        sta bam+1,y
+        sta bam+2,y
+        lda tr
+        cmp #18
+        bne bb2
+        lda bam,y               ; track 18 - sectors 0 and 1 used
+        sec
+        sbc #2
+        sta bam,y
+        lda #$fc
+        sta bam+1,y
+bb2     lda bp
+        clc
+        adc #4
+        sta bp
+        inc tr
+        lda tr
+        cmp #36
+        bne bb1
+        ldx #0                  ; name, padded with $A0
+bb3     lda #$a0
+        cpx nlen
+        bcs bb4
+        lda name,x
+bb4     sta bam+$90,x
+        inx
+        cpx #16
+        bne bb3
+        lda #$a0
+        sta bam+$a0
+        sta bam+$a1
+        sta bam+$a4
+        sta bam+$a7
+        sta bam+$a8
+        sta bam+$a9
+        sta bam+$aa
+        lda id1
+        sta bam+$a2
+        lda id2
+        sta bam+$a3
+        lda #"2"
+        sta bam+$a5
+        lda #"A"
+        sta bam+$a6
+        rts
+
+b2tab   .byt $01,$03,$07,$1f    ; bitmap byte 3 for 17/18/19/21 sectors
+
+; --- 256 bytes (A/X = address) to channel 2
+send2   sta src
+        stx src+1
+        ldx #2
+        jsr CHKOUT
+        ldy #0
+se1     lda (src),y
+        jsr CHROUT
+        iny
+        bne se1
+        jmp CLRCHN
+
+; --- shortest/longest revolution (steps) -> nmin, nmax
+minmax  lda werte
+        sta nmin
+        sta nmax
+        lda werte+1
+        sta nmin+1
+        sta nmax+1
+        ldx #2
+mm1     lda werte,x
+        cmp nmin
+        lda werte+1,x
+        sbc nmin+1
+        bcs mm2
+        lda werte,x
+        sta nmin
+        lda werte+1,x
+        sta nmin+1
+mm2     lda werte,x
+        cmp nmax
+        lda werte+1,x
+        sbc nmax+1
+        bcc mm3
+        lda werte,x
+        sta nmax
+        lda werte+1,x
+        sta nmax+1
+mm3     inx
+        inx
+        cpx #12
+        bne mm1
+        rts
+
+cpta    ldx #2
+ca1     lda ta,x
+        sta d0,x
+        dex
+        bpl ca1
+        rts
+cptb    ldx #2
+cb1     lda tb,x
+        sta d0,x
+        dex
+        bpl cb1
+        rts
+
+; --- M-W/M-R with buf
+mwbuf1  sta dad                 ; 1 byte from buf to A/X
+        stx dad+1
+        lda #<buf
+        sta src
+        lda #>buf
+        sta src+1
+        lda #1
+        sta dlen
+        lda #0
+        sta dlen+1
+        jmp mw
+mrbuf1  lda #1                  ; 1 byte to buf
+mrbuf   sta dlen                ; A bytes to buf
+        lda #<buf
+        sta src
+        lda #>buf
+        sta src+1
+        jmp mr
+mrbuf1x lda #<(buf+4)           ; 1 byte to buf+4
+        sta src
+        lda #>(buf+4)
+        sta src+1
+        lda #1
+        sta dlen
+        jmp mr
+
+; --- clock in hundredths of a second -> A/X (lo/hi)
+; CIA 2 - timer A divides the system clock to 10 ms, timer B counts its underflows.
+; Independent of interrupts (the jiffy clock stops while the Kernal works on the
+; serial bus - a check run took 17.8 s, the jiffy clock showed over a minute).
+uhran   lda #<9852              ; PAL 985 248 Hz
+        ldx #>9852
+        ldy $02a6
+        bne ua1
+        lda #<10227             ; NTSC 1 022 727 Hz
+        ldx #>10227
+ua1     sta $dd04
+        stx $dd05
+        lda #$ff
+        sta $dd06
+        sta $dd07
+        lda #$11                ; load timer A, continuous
+        sta $dd0e
+        lda #$51                ; timer B counts underflows of A, load, start
+        sta $dd0f
+        rts
+zeit    lda $dd07
+        ldx $dd06
+        cmp $dd07
+        bne zeit
+        eor #$ff                ; timer B counts down - hundredths = $FFFF - B
+        pha
+        txa
+        eor #$ff
+        tax
+        pla
+        stx zlo
+        tax
+        lda zlo
+        rts
+zlo     .byt 0
+
+; --- hundredths d0..d1 as seconds with one decimal
+pzeit   lda #0
+        sta d0+2
+        lda #10
+        sta dv
+        jsr div24
+        lda #10
+        sta dv
+        jsr div24
+        lda rr
+        pha
+        jsr pdec
+        lda #"."
+        jsr CHROUT
+        pla
+        ora #"0"
+        jmp CHROUT
+
+pnum8   sta d0
+        lda #0
+        sta d0+1
+        sta d0+2
+        jmp pdec
+
+pstat   ldx #0                  ; status text of the DOS
+ps1     lda dsts,x
+        beq ps2
+        jsr CHROUT
+        inx
+        jmp ps1
+ps2     lda #13
+        jmp CHROUT
+
+; --- ask Y/N, Carry = Y
+janein  lda #0                  ; flush the keyboard buffer - only keys after the question
+        sta $c6
+jn0     jsr GETIN
+        cmp #"Y"
+        beq jn1
+        cmp #"N"
+        bne jn0
+        clc
+        rts
+jn1     sec
+        rts
+
+; --- input a line (A = maximum characters), RETURN ends -> ebuf, elen
+eingabe sta emax
+        lda #0
+        sta elen
+        beq ei0
+; --- as eingabe, but ebuf/elen is preset (printed, can be edited)
+eingabv sta emax
+        ldx #0
+ev1     cpx elen
+        beq ei0
+        lda ebuf,x
+        jsr CHROUT
+        inx
+        bne ev1
+ei0     lda #0
+        sta $cc                 ; cursor blinks
+        sta $c6                 ; flush the keyboard buffer
+ei1     jsr GETIN
+        beq ei1
+        sta etmp
+        jsr cuaus
+        lda etmp
+        cmp #13
+        beq ei9
+        cmp #20                 ; DEL
+        bne ei2
+        lda elen
+        beq ei8
+        dec elen
+        lda #20
+        jsr CHROUT
+        jmp ei8
+ei2     cmp #32
+        bcc ei8
+        cmp #96
+        bcs ei8
+        ldx elen
+        cpx emax
+        bcs ei8
+        sta ebuf,x
+        inc elen
+        jsr CHROUT
+ei8     lda #0
+        sta $cc
+        jmp ei1
+ei9     lda #13
+        jmp CHROUT
+cuaus   lda #1                  ; cursor off, restore the character under it
+        sta $cc
+        lda $cf
+        beq cu1
+        lda $ce
+        ldy $d3
+        sta ($d1),y
+        lda #0
+        sta $cf
+cu1     rts
+
+#ifdef WERKZEUG
+nvor    .byt "1541 FORMAT", $a0,$a0,$a0,$a0,$a0
+#else
+nvor    .byt "RFDC TEST", $a0,$a0,$a0,$a0,$a0,$a0,$a0
+#endif
+raute   .byt "#"
+
+#include "drv.inc"
+#include "devices.inc"
+#include "number.inc"
+
+messbin .bin 0,0,"measure.bin"
+messend
+#ifdef NAHTLOG
+; --- seam log build - print the log of the format module ($07D0, one byte per track 1-16).
+; Track and count, L seam too long, S too short, ? unclear, V verify; run-out per zone 3..0
+; calculated by the C64 (START) and in the drive after the run (END).
+nahtaus lda #<$07d0
+        sta dad
+        lda #>$07d0
+        sta dad+1
+        lda #<nlbuf
+        sta src
+        lda #>nlbuf
+        sta src+1
+        lda #16
+        sta dlen
+        jsr mr
+        jsr prt
+        .byt "SEAM LOG ", 0
+        ldx #0
+na1     lda nlbuf,x
+        beq na9
+        stx natr
+        txa
+        clc
+        adc #1
+        jsr pnum8
+        lda #":"
+        jsr CHROUT
+        ldx natr
+        lda nlbuf,x
+        and #$0f
+        jsr pnum8
+        ldy #0
+na2     ldx natr
+        lda nlbuf,x
+        and nlbit,y
+        beq na3
+        lda nlch,y
+        jsr CHROUT
+na3     iny
+        cpy #4
+        bne na2
+        lda #" "
+        jsr CHROUT
+        ldx natr
+na9     inx
+        cpx #16
+        bne na1
+        lda #13
+        jsr CHROUT
+        jsr prt
+        .byt "TAIL START", 0
+        ldx #3
+na4     stx natr
+        lda #" "
+        jsr CHROUT
+        ldx natr
+        lda rest,x
+        jsr pnum8
+        ldx natr
+        dex
+        bpl na4
+        lda #<$07ec             ; run-out after the run - in nlbuf, buf is still needed
+        sta dad                 ; by the result display
+        lda #>$07ec
+        sta dad+1
+        lda #<nlbuf
+        sta src
+        lda #>nlbuf
+        sta src+1
+        lda #4
+        sta dlen
+        jsr mr
+        jsr prt
+        .byt " END", 0
+        ldx #3
+na5     stx natr
+        lda #" "
+        jsr CHROUT
+        ldx natr
+        lda nlbuf,x
+        jsr pnum8
+        ldx natr
+        dex
+        bpl na5
+        lda #13
+        jmp CHROUT
+nlbit   .byt $80, $40, $20, $10
+nlch    .byt "LS?V"
+natr    .byt 0
+nlbuf   .dsb 16, 0
+#endif
+#ifdef NAHTLOG
+fmtbin  .bin 0,0,"sfn.bin"         ; seam log build - format module with a log per track
+#else
+fmtbin  .bin 0,0,"sf.bin"
+#endif
+fmtend
+#ifdef DEEPCLEAN
+dcbin   .bin 0,0,"dc.bin"
+dcend
+f3640   .byt 0
+f0135   .byt 0
+#include "deep.inc"
+#endif
+
+; variables
+hs      .byt 0
+curhs   .byt 0
+zz      .byt 0
+t0      .word 0
+t1      .word 0
+tr      .byt 0
+se      .byt 0
+sm      .byt 0
+bp      .byt 0
+nfe     .byt 0
+nlen    .byt 0
+name    .dsb 16,0
+id1     .byt 0
+id2     .byt 0
+emax    .byt 0
+elen    .byt 0
+etmp    .byt 0
+ebuf    .dsb 40,0
+nmin    .word 0
+nmax    .word 0
+werte   .dsb 12,0
+buf     .dsb 8,0
+pbuf    .dsb 18,0
+vfy     .byt 1
+#ifdef KOPIE
+kforce  .byt 0
+ksp     .byt 0
+#endif
+bam     .dsb 256,0

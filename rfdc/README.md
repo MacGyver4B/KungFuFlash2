@@ -1,0 +1,128 @@
+# RFDC – REU Fast Disk Copy
+
+A fast 1541 disk copier for one drive without a parallel cable. It uses an REU
+(KFF2, 1750, Ultimate or larger) to hold the whole disk, and the KFF2 to save and
+load disk images (D64/G64) on the SD card. User manual: [MANUAL.md](MANUAL.md).
+
+| Program | Source | Purpose |
+|---|---|---|
+| `rfdc.prg` | `c64/copy/copy.a65` | copy a disk, save/load/write images |
+| `rfdc-format.prg` | `c64/format.a65 -DWERKZEUG` | quick format with verify |
+| `rfdc-deepclean.prg` | `c64/format.a65 -DWERKZEUG -DDEEPCLEAN` | erase tracks 1-40.5, then format and rate the disk |
+
+The KFF2 side is in `../firmware` (REU commands `R-I/R-L/R-S`, RFDC commands
+`R-G/R-A/R-N/R-M`, conversion in the utility `g64conv.r.arm`).
+
+## Building
+
+`make` (or `./build.sh`) needs `xa` and `python3`; `c1541` from VICE for `rfdc.d64`.
+The output goes to `/tmp/rfdc-build` (`OUT=...`), never into the source tree.
+`STAMP=YYMMDD-HHMM` sets the build stamp shown in the title lines (default: now).
+For the KFF2 put `rfdc.prg`, `rfdc-format.prg` and `rfdc-deepclean.prg` into
+`/utilities` on the SD card.
+
+## Diagnostic builds
+
+`make diag` (or `./build.sh diag`) also builds:
+
+| Program | Shows |
+|---|---|
+| `rfdc-measure.prg` | per track: time from the last track to the job start, per sector the syncs until the matching header and the time from receiving the block to the end of writing. **Writes these values into the last sector written on each track of the target disk** – the copy is no longer exact; for diagnosis only. Read the values back with RFDC and evaluate the sector bytes (table at `$0488`, layout in `drive/w3drv.a65`). |
+| `rfdc-time.prg` | as `rfdc.prg`, at the end the time per track in 10 ms. Changes nothing on the disk. |
+| `rfdc-deepclean-seam.prg` | deep clean of tracks 1-10.5 only, then the seam corrections per track (L = run-out too long, S = too short, ? = unclear, V = verify) and the run-out per zone. |
+| `dump1541.prg` | saves the state of a hanging 1541 (RAM, VIAs, error channel) to the device it was loaded from, without resetting the drive (see MANUAL.md). |
+
+## Lessons learned
+
+Things that were not obvious and cost time. The source comments point to them
+where the code depends on them.
+
+### 1541 hardware and DOS
+
+- **VIA2 port A latch.** The DOS runs `$1C01` with the input latch on (ACR `$1C0B`
+  = `$41`). Code that reads only every 2nd/3rd byte or after a pause then gets an
+  old byte. RFDC switches the latch off (`$40`) while it runs; the DOS reads every
+  byte and does not notice. VICE shows this only with an exact latch emulation.
+- **Tracks 36-40 and the density.** The DOS calculates a wrong zone for tracks
+  36-40 (`$F24B` returns `X = $FE`), so a job there runs with density 2 instead of 0
+  and `$43` (sectors) is invalid. RFDC sets density and sector count itself. A track
+  36 written with density 2 is read back by the DOS, but not by TransWarp; VICE does
+  not show the difference.
+- **Stepper only with the motor running.** The stepper is powered only while the
+  motor runs; a bump before switching the motor on moves nothing. Motor first, then
+  phase 0 and 88 half steps outwards (as the DOS at `$F37C`).
+- **Motor and LED state.** The DOS keeps its own idea of the motor in `$20`. A drive
+  module that switches the motor off leaves the DOS reading without spin-up
+  (`21, READ ERROR`). The modules restore motor/LED as they found them (`$01BA`).
+- **Do not trust the head position of the DOS** (`$22`) after own code moved the head,
+  and not near the inner stop: some heads hit it beyond track 41 and lose steps. Deep
+  clean erases up to 40.5 and always ends with a bump.
+- **Job start.** Write the track (`$0A`) and the job code (`$02`) in two separate M-W
+  commands. With one M-W the job can start with the track of the previous job.
+- **Step rate.** Copying is faster with the DOS IRQ every 8.2 ms (`$1C07 = $20`, as
+  TransWarp) instead of 15 ms; without it each track needs ~53 ms more for stepping
+  and job start. It must be set again after every restart of the 1541.
+- **VIA1 timer 1.** The DOS uses T1 as one-shot timer (sync search, serial bus on the
+  1541-II). Left free running after a measurement, the 1541 accepts no more commands.
+- **Ending a drive module.** Returning into the DOS after the write job left the 1541
+  deaf to commands; the write module ends with a restart like `UJ`. The C64 then has
+  to wait for the restart: a Kernal command that hits it hangs without a time limit.
+  RFDC probes ATN (the 1541 acknowledges it in hardware once the DOS has set the port
+  direction): first wait until the acknowledge stops (restart begins; the 1541 still
+  writes up to ~1 s after the last block), then a fixed ~1.2 s for the DOS
+  initialisation, then wait for the acknowledge again. A "DOS ready" probe with ATN
+  and no byte reports ready too early.
+- **After a restart** the DOS knows neither head position nor disk: send `I0` before
+  the next job.
+- **Write protect after a disk change.** Wait ~3 s after closing the lever until the
+  write protect light barrier is stable.
+- **BAM after an own format.** After `I0` the DOS format mark is wrong (error 73 on
+  every write). Set `$0101` and `$0702` to `A`, then write the BAM with `U2`.
+
+### Writing a track (format, seam)
+
+- **Lead-in and run-out.** Without them a rest of the old track (up to ~20 bytes)
+  stays between the end and the start of a track; an old sync and header there cause
+  read errors depending on what was on the disk before. The track is written with a
+  `$55` lead-in, and the run-out overwrites the start of its own lead-in.
+- **Seam position.** The run-out ends `NAHTAB` bytes before the sync of sector 0,
+  calculated with the fastest measured revolution. With 10 bytes the track end ran
+  into that sync now and then on real drives; 18 works.
+- **Seam correction step.** After writing, the seam check reads the next syncs and
+  corrects the run-out in steps of `NSCHR` bytes. With 16 bytes the run-out swung
+  between too long and too short on real drives; 4 works.
+- **Weak bits.** Switching the write current off leaves weak bits. If the seam lands in
+  the sync of sector 0 it can split it (the check reports "too short") or erase it
+  ("too long") with the same run-out. VICE does not emulate weak bits – seam problems
+  show only on real drives.
+- **Interleave 3** needs a window `W = 3E/S - 346*E/C` of at least 21 300 us with 3 bytes
+  per mark (reserve on a real drive at 300 rpm 0.9-1.6 ms). RFDC chooses interleave 3
+  per zone by the measured speed, else 4.
+- **Sector order.** The verify table and the send order follow the sector order of the
+  target as RFDC formats it (sector 0, 1, 2 ...), not the order of the source; else
+  nearly every block waits for a whole revolution.
+
+### C64 side
+
+- **Timing.** The jiffy clock stops while the Kernal works on the serial bus. Times are
+  measured with CIA 2 (timer A divides to 10 ms, timer B counts the underflows).
+- **Handshake before slow transfers.** The drive sends bits only when the C64 listens
+  (DATA released); else bits get lost while the C64 is busy (REU, tables).
+- **Keyboard buffer.** Flush it before every question; a key left in the buffer started
+  another copy.
+
+### Tools
+
+- **xa.** A colon in a comment acts as a statement separator – keep comments free of
+  colons. xa may exit with 0 on errors; `build.sh` checks its output.
+- **VICE as test bench.** Switch off the speed wobble (`-drive8wobblefrequency 0
+  -drive8wobbleamplitude 0`), avoid monitor access during a run (it changes the timing)
+  and use test switches instead of key presses. Kill old emulator instances before a
+  run. Watchpoints do not stop on REU DMA.
+- **G64 vs. P64 in VICE.** With a G64 the speed does not change the number of bytes per
+  track; questions about speed and seams need a P64 (or real hardware). `c1541` cannot
+  read a sector that crosses position 0 of a P64 track.
+- **Verify the measuring aids.** A diagnostic change can change the flow it measures
+  (flags, skipped blocks); check its effect on its own first.
+- **Byte-exact builds.** Cleaning up or translating the sources is checked by building
+  with a fixed `STAMP` and comparing all programs byte for byte with the previous build.

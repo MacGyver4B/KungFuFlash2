@@ -1,0 +1,153 @@
+; n3drv.a65 - 1541 - read a track, send every 3rd GCR byte with a start mark (xa)
+;
+; Job $E0 in buffer $0500 (job 2), re-enters itself for each track.
+; Per track - take any block X (remember its type), from X+1 3 revolutions
+; of 2*S blocks each. Phase p - of every
+; block the bytes p, p+3, p+6 ...
+; Idle = DATA low ($02). Per byte - DATA released (mark), 4 pairs 11 cycles
+; apart, DATA low (end). Pair k - DATA released = bit 2k+1,
+; CLK released = bit 2k (tables T0..T3).
+
+PB      = $1800
+DSKCNT  = $1c00
+DATA2   = $1c01
+PCR2    = $1c0c
+HDR2T   = $0a
+WPSW    = $1c
+ERRR    = $f969
+T0      = $0300
+T1      = $0400
+T2      = $0600
+T3      = $0700
+blocks2 = $8b             ; work cells (DOS temp, reset after the copy)
+blocks  = $8c
+btype   = $8d
+phase   = $8e
+stype   = $8f
+map     = $05fb           ; track mask (from the C64 by M-W, end of the code page - the DOS uses $90..$94)
+
+        * = $0500
+
+job     sei
+        lda #$ee
+        sta PCR2
+        lda #$02                ; idle - DATA low
+        sta PB
+        lda $43                 ; blocks per revolution = 2 * sectors ($43 from the DOS, $F358)
+        ldx HDR2T
+        cpx #36                 ; tracks 36-40 - the DOS calculates a wrong zone ($F24B
+        bcc jz                  ; returns X = $FE) - density 2 instead of 0, $43 invalid.
+        lda DSKCNT              ; Set it ourselves (as w3drv).
+        and #$9f
+        sta DSKCNT
+        lda #17
+jz      asl
+        sta blocks2
+
+fh      jsr waitsync            ; take the first block that comes, remember its type
+fh3     bit DSKCNT
+        bpl fh3
+        nop
+        nop
+        nop
+        nop
+        clv
+fb      bvc fb
+        lda DATA2
+        clv
+        ldx #1
+        cmp #$52                ; header -> X+1 is a data block
+        beq fh5
+        dex
+        cmp #$55                ; data block -> X+1 is a header
+        bne fh
+fh5     stx stype               ; sending starts at X+1
+
+        lda #0
+        sta phase
+ph      lda blocks2
+        sta blocks
+        lda stype
+        sta btype
+bl      lda btype               ; bytes of this block and this phase
+        asl
+        adc btype               ; *3
+        adc phase
+        tay
+        ldx kcount,y
+        jsr waitsync            ; let the current sync pass, the next begins
+        ldy phase
+ws3     bit DSKCNT              ; end of the sync
+        bpl ws3
+        nop
+        nop
+        clv
+        tya
+        beq kl0
+sk      bvc sk
+        clv
+        dey
+        bne sk
+kl0     lda #$00                ; A = 0 for the mark
+
+kl      bvc kl                  ; 0   byte ready
+        ldy DATA2               ; 4
+        sta PB                  ; 8   M - DATA released (A = 0)
+        bit $00
+        lda T0,y
+        sta PB                  ; M+11  pair 0
+        bit $00
+        lda T1,y
+        sta PB                  ; M+22  pair 1
+        bit $00
+        lda T2,y
+        sta PB                  ; M+33  pair 2
+        bit $00
+        lda T3,y
+        sta PB                  ; M+44  pair 3
+        nop
+        bit $00
+        lda #$02
+        sta PB                  ; M+55  end - DATA low
+        lda #$00                ; 65
+        dex                     ; 67
+        clv                     ; 69  after k+2 (zone 0 64, -3 % 66), before k+3 (zone 3 78, +3 % 76)
+        bne kl                  ; 72  -> loop 74 cycles
+
+        lda btype
+        eor #1
+        sta btype
+        dec blocks
+        beq be1
+        jmp bl
+be1     inc phase
+        lda phase
+        cmp #3
+        beq be2
+        jmp ph
+be2
+
+nt      inc HDR2T               ; next track - bit from the mask, 0 = skip
+        lda HDR2T
+        cmp #LASTTR+1
+        bcs ne
+        lsr map+4
+        ror map+3
+        ror map+2
+        ror map+1
+        ror map
+        bcc nt
+        lda #$e0
+        bne jx
+ne      inc WPSW
+        lda #1
+jx      jmp ERRR
+
+; let the current sync pass, wait for the next (start)
+waitsync bit DSKCNT
+        bpl waitsync
+ws2     bit DSKCNT
+        bmi ws2
+        rts
+
+kcount  .byt 4, 3, 3, 109, 108, 108     ; header p0 p1 p2, data p0 p1 p2

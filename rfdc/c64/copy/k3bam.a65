@@ -1,0 +1,377 @@
+; k3bam.a65 - used tracks only (BAM); empty tracks are only formatted
+
+; next track after trk -> ntrk (format - every track, else only used ones)
+setnt   ldx trk
+sn1     inx
+        cpx etr                 ; after the last track (35 or 40) - end = 41
+        beq sn8
+        lda fmode
+        bne sn9
+        lda used,x
+        beq sn1
+sn9     stx ntrk
+        rts
+sn8     ldx #41
+        bne sn9
+
+; track mask for the read job from rdu from rdstart - bit k = track rdstart+1+k
+mkmap   lda #0
+        sta rmap
+        sta rmap+1
+        sta rmap+2
+        sta rmap+3
+        sta rmap+4
+        ldx #39
+        ldy rdstart
+        iny
+        tya
+        clc
+        adc #39
+        tay                     ; Y = track for bit 39
+mm1     lda #0
+        cpy etr
+        bcs mm2
+        lda rdu,y
+mm2     cmp #1                  ; C = used
+        rol rmap
+        rol rmap+1
+        rol rmap+2
+        rol rmap+3
+        rol rmap+4
+        dey
+        dex
+        bpl mm1
+        rts
+
+; next track to read after trk (rdu) -> A (etr = end)
+nextrd  ldx trk
+nr1     inx
+        cpx etr
+        beq nr9
+        lda rdu,x
+        beq nr1
+nr9     txa
+        rts
+
+; remember the ID part of the headers (GCR bytes 5..9) of track 1, xid = id1 ^ id2
+savid   lda wst
+        sta wblk
+        jsr blkcnt
+        ldx #5
+sv1     stx fbi
+        lda fbph,x
+        jsr blkadr
+        ldx fbi
+        ldy fbq,x
+        lda (wt0),y
+        sta idg-5,x
+        inx
+        cpx #10
+        bne sv1
+        ldx #4
+sv2     lda idg,x
+        sta g5,x
+        dex
+        bpl sv2
+        jsr gdec                ; r4 = id2, id1, $0f, $0f
+        lda r4
+        eor r4+1
+        sta xid
+        rts
+
+; standard headers for an empty track trk - pbuf as fsend (bit 6 = format only)
+fsynth  lda #$c0
+        sta pbuf
+        ldx wzone
+        lda gz,x
+        sta pbuf+1
+        lda tlz,x
+        sta pbuf+2
+        lda thz,x
+        sta pbuf+3
+        lda #4
+        sta fpo
+        lda #0
+        sta fsc
+fy1     lda #$08                ; $08, checksum, sector, track
+        sta r4
+        lda fsc
+        sta r4+2
+        eor trk
+        eor xid
+        sta r4+1
+        lda trk
+        sta r4+3
+        jsr genc
+        ldy fpo
+        ldx #0
+fy2     lda g5,x
+        sta pbuf,y
+        iny
+        inx
+        cpx #5
+        bne fy2
+        ldx #0
+fy3     lda idg,x
+        sta pbuf,y
+        iny
+        inx
+        cpx #5
+        bne fy3
+        sty fpo
+        inc fsc
+        lda fsc
+        cmp wsec
+        bne fy1
+        rts
+
+; 4 bytes r4 -> 5 GCR bytes g5
+genc    ldx #4
+ge0     lda #0
+        sta g5,x
+        dex
+        bpl ge0
+        ldx #0
+ge1     lda r4,x                ; high nibble
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr ge5
+        lda r4,x
+        and #$0f
+        jsr ge5
+        inx
+        cpx #4
+        bne ge1
+        rts
+ge5     tay
+        lda gcrtab,y
+        asl
+        asl
+        asl                     ; upper 5 bits
+        ldy #5
+ge6     asl
+        rol g5+4
+        rol g5+3
+        rol g5+2
+        rol g5+1
+        rol g5
+        dey
+        bne ge6
+        rts
+
+; 5 GCR bytes g5 -> 4 bytes r4 (invalid -> nibble 0)
+gdec    ldx #0
+gd1     lda #0
+        ldy #5
+gd2     asl g5+4
+        rol g5+3
+        rol g5+2
+        rol g5+1
+        rol g5
+        rol
+        dey
+        bne gd2
+        tay
+        lda gcrinv,y
+        and #$0f
+        pha
+        txa
+        lsr
+        tay
+        pla
+        bcs gd3                 ; odd nibble - low
+        asl
+        asl
+        asl
+        asl
+        sta r4,y
+        jmp gd4
+gd3     ora r4,y
+        sta r4,y
+gd4     inx
+        cpx #8
+        bne gd1
+        rts
+
+; decode the BAM (track 18, sector 0) from the read buffer -> used[]
+; invalid (no 'A', count > sectors) -> all tracks used
+bamdec  ldx #18
+        stx trk
+        sec
+        lda #$80
+        sbc npages,x
+        sta bstart
+        lda #1                  ; zone 1 - 19 sectors
+        sta wzone
+        lda #19
+        sta wsec
+        ldy #0
+        sty wst
+        sty wt0
+        lda bstart
+        sta wt0+1
+        lda (wt0),y
+        cmp #$52
+        beq bd0
+        inc wst
+bd0     lda #0                  ; find the pair with sector 0
+        sta wk
+bd1     lda wk
+        asl
+        ora wst
+        sta wblk
+        jsr blkcnt
+        lda #2
+        jsr blkadr
+        ldy #0
+        lda (wt0),y
+        and #$0f
+        sta c2
+        lda #0
+        jsr blkadr
+        ldy #1
+        lda (wt0),y
+        and #$fc
+        sta c3
+        asl                     ; sector = gcrinv(high) << 4 | gcrinv(low)
+        lda c2
+        rol
+        tay
+        lda gcrinv,y
+        asl
+        asl
+        asl
+        asl
+        sta kb
+        lda c3
+        lsr
+        lsr
+        and #$1f
+        tay
+        lda gcrinv,y
+        ora kb
+        beq bd2
+        inc wk
+        lda wk
+        cmp wsec
+        bne bd1
+        jmp bdbad               ; sector 0 not found
+bd2     inc wblk                ; data block after it (mod 2S)
+        lda wsec
+        asl
+        cmp wblk
+        bne bd3
+        lda #0
+        sta wblk
+bd3     jsr blkcnt
+        ldx #2
+bd4     txa
+        pha
+        jsr blkadr
+        pla
+        tax
+        asl
+        tay
+        lda wt0
+        sta wp0,y
+        lda wt0+1
+        sta wp0+1,y
+        dex
+        bpl bd4
+        lda #0                  ; 37 groups = decoded bytes 0..147
+        sta bgi
+        sta bph
+        sta bq
+        sta bdo
+bd5     ldx #0
+bd6     stx bgx                 ; GCR byte i - phase bph, q bq
+        lda bph
+        asl
+        tax
+        lda wp0,x
+        sta wt0
+        lda wp0+1,x
+        sta wt0+1
+        ldy bq
+        lda (wt0),y
+        ldx bgx
+        sta g5,x
+        inc bph
+        lda bph
+        cmp #3
+        bne bd7
+        lda #0
+        sta bph
+        inc bq
+bd7     inx
+        cpx #5
+        bne bd6
+        jsr gdec
+        ldy bdo
+        ldx #0
+bd8     lda r4,x
+        sta dbuf,y
+        iny
+        inx
+        cpx #4
+        bne bd8
+        sty bdo
+        inc bgi
+        lda bgi
+        cmp #37
+        bne bd5
+        lda dbuf+1+2            ; format mark 'A'
+        cmp #$41
+        bne bdbad
+        ldx #1                  ; track t - count of free sectors dbuf+1+4t
+bd9     txa
+        asl
+        asl
+        tay
+        lda dbuf+1,y
+        cmp spt,x
+        beq bd10                ; all free - empty
+        bcs bdbad               ; more free than sectors - implausible
+        lda #1
+        .byt $2c
+bd10    lda #0
+        sta used,x
+        inx
+        cpx #36
+        bne bd9
+        lda #1                  ; track 1 (format decision) and 18 (BAM) always
+        sta used+1
+        sta used+18
+        rts
+bdbad   ldx #35
+bb1     lda #1
+        sta used,x
+        dex
+        bne bb1
+        lda #0
+        sta bflag
+        rts
+
+gcrtab  .byt $0a,$0b,$12,$13,$0e,$0f,$16,$17,$09,$19,$1a,$1b,$0d,$1d,$1e,$15
+spt     .byt 0,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,21,19,19,19,19,19,19,19,18,18,18,18,18,18,17,17,17,17,17,17,17,17,17,17
+used    .dsb 41, 1
+rdu     .dsb 41, 1
+ntr     .byt 35                 ; number of tracks (35 or 40) - info block or read
+etr     .byt 36                 ; ntr + 1
+rmap    .byt 0, 0, 0, 0, 0
+rdstart .byt 1
+rdup    .byt 1
+ntrk    .byt 0
+bflag   .byt 0
+xid     .byt 0
+idg     .byt 0, 0, 0, 0, 0
+g5      .byt 0, 0, 0, 0, 0
+r4      .byt 0, 0, 0, 0
+bgi     .byt 0
+bgx     .byt 0
+bph     .byt 0
+bq      .byt 0
+bdo     .byt 0
+dbuf    .dsb 148, 0

@@ -1,0 +1,52 @@
+; One mark with 3 bytes - A in X, B in tb, C in tc (both absolute, ldx 4 cycles).
+; Mark at M, pairs +12..+48 (A), +60..+96 (B), +108..+144 (C).
+; Then DATA low (end) at +154 at the earliest, +165 at the latest (the drive reads C up
+; to +150 + 6 cycles detection, PAL clock 1.5 % slower; it listens from +168 drive cycles).
+        lda #$07
+        sta PA2                 ; M
+        nop
+        nop
+        lda st1,x
+        sta PA2                 ; +12
+        nop
+        nop
+        lda st2,x
+        sta PA2                 ; +24
+        nop
+        nop
+        lda st3,x
+        sta PA2                 ; +36
+        nop
+        nop
+        lda st4,x
+        sta PA2                 ; +48
+        ldx tb
+        lda st1,x
+        sta PA2                 ; +60
+        nop
+        nop
+        lda st2,x
+        sta PA2                 ; +72
+        nop
+        nop
+        lda st3,x
+        sta PA2                 ; +84
+        nop
+        nop
+        lda st4,x
+        sta PA2                 ; +96
+        ldx tc
+        lda st1,x
+        sta PA2                 ; +108
+        nop
+        nop
+        lda st2,x
+        sta PA2                 ; +120
+        nop
+        nop
+        lda st3,x
+        sta PA2                 ; +132
+        nop
+        nop
+        lda st4,x
+        sta PA2                 ; +144

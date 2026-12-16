@@ -1,0 +1,324 @@
+; dump1541.a65 - save the state of a 1541 (RAM $0000-$07FF, VIA1, VIA2, error channel)
+;
+; Purpose - look at the drive state after a copy run hung, without resetting the
+; 1541. Start from the KFF2 (D64 mounted); saved to the device the program
+; was loaded from.
+;
+; Sequence
+; 1. choose a number 0-9 for the file name ("1541DUMPn").
+; 2. read the error channel (TALK/ACPTR directly on the bus, not through the KFF2), then M-R in chunks of 32 bytes - first the RAM, then VIA1
+; ($1800-$180F) and VIA2 ($1C00-$1C0F). Progress top right as address.
+; 3. SAVE $C000-$C85F to the load device.
+;
+; File (load address $C000)
+; +$000 RAM $0000-$07FF
+; +$800 VIA1 $1800-$180F, +$810 VIA2 $1C00-$1C0F
+; +$820 error channel (text up to CR, padded with $00), +$85F end
+;
+; Influence on the state - M-R writes the command to $0200 (command buffer) and uses
+; channel 15. Reading $1801 / $1C01 / $1804 / $1C04 clears flags in the VIAs,
+; so the VIAs come last.
+; Build - build.sh diag
+
+CHROUT  = $ffd2
+CHRIN   = $ffcf
+GETIN   = $ffe4
+SETLFS  = $ffba
+SETNAM  = $ffbd
+OPEN    = $ffc0
+CLOSE   = $ffc3
+CHKIN   = $ffc6
+CHKOUT  = $ffc9
+CLRCHN  = $ffcc
+READST  = $ffb7
+SAVE    = $ffd8
+LISTEN  = $ffb1                 ; direct bus routines - not through the vectors $031A..,
+SECOND  = $ff93                 ; which the KFF2 redirects. So the tool always talks to the
+CIOUT   = $ffa8                 ; real 1541, even if the KFF2 itself uses device 8
+UNLSN   = $ffae
+TALK    = $ffb4
+TKSA    = $ff96
+ACPTR   = $ffa5
+UNTLK   = $ffab
+ST      = $90
+
+BUF     = $c000
+zp      = $fb                   ; pointer into the buffer
+DRIVE   = 8
+
+        .word $0801             ; load address
+        * = $0801
+        .word bend
+        .word 10
+        .byt $9e, "2061", 0
+bend    .word 0
+
+start   lda $ba                 ; remember the load device (KFF2)
+        sta ldev
+        ldx #0
+s1      lda msg1,x
+        beq s2
+        jsr CHROUT
+        inx
+        bne s1
+s2      lda ldev
+        jsr prdec
+        ldx #0
+s3      lda msg2,x
+        beq s4
+        jsr CHROUT
+        inx
+        bne s3
+        lda #0                  ; flush the keyboard buffer
+        sta $c6
+s4      jsr GETIN               ; number 0-9
+        cmp #$30
+        bcc s4
+        cmp #$3a
+        bcs s4
+        sta fname+8
+        jsr CHROUT
+        lda #13
+        jsr CHROUT
+
+o1
+        lda #0                  ; error channel to BUF+$820 - TALK 8, channel 15
+        sta ST
+        lda #DRIVE
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+        lda ST
+        bpl e0
+        jmp nodev
+e0      ldy #0
+e1      jsr ACPTR
+        sta BUF+$820,y
+        cmp #13
+        beq e2
+        lda ST
+        bne e2
+        iny
+        cpy #63
+        bne e1
+e2      jsr UNTLK
+        lda #13
+        jsr CHROUT
+        ldy #0
+e3      lda BUF+$820,y          ; show the status
+        jsr CHROUT
+        cmp #13
+        beq e4
+        iny
+        cpy #63
+        bne e3
+e4      lda #<BUF
+        sta zp
+        lda #>BUF
+        sta zp+1
+        lda #$00                ; RAM $0000-$07FF
+        sta adr
+        sta adr+1
+r1      jsr chunk
+        bcc r2
+        jmp rerr
+r2
+        lda adr
+        clc
+        adc #32
+        sta adr
+        bcc r1
+        inc adr+1
+        lda adr+1
+        cmp #$08
+        bne r1
+        lda #$00                ; VIA1 $1800, 16 bytes
+        sta adr
+        lda #$18
+        sta adr+1
+        lda #16
+        sta cnt
+        jsr chunk1
+        bcc r3
+        jmp rerr
+r3      lda #$1c                ; VIA2 $1C00, 16 bytes
+        sta adr+1
+        jsr chunk1
+        bcc r4
+        jmp rerr
+r4
+        lda #9                  ; SAVE "1541DUMPn" to the load device
+        ldx #<fname
+        ldy #>fname
+        jsr SETNAM
+        lda #1
+        ldx ldev
+        ldy #0
+        jsr SETLFS
+        lda #<BUF
+        sta zp
+        lda #>BUF
+        sta zp+1
+        lda #zp
+        ldx #<(BUF+$860)
+        ldy #>(BUF+$860)
+        jsr SAVE
+        bcs serr
+        ldx #0
+v1      lda msgok,x
+        beq v2
+        jsr CHROUT
+        inx
+        bne v1
+v2      rts
+
+rerr                            ; the drive does not answer any more - show the address
+        ldx #0
+r8      lda msgr,x
+        beq r9
+        jsr CHROUT
+        inx
+        bne r8
+r9      lda adr+1
+        jsr prhex
+        lda adr
+        jsr prhex
+        lda #13
+        jmp CHROUT
+nodev   jsr UNTLK
+        ldx #0
+f1      lda msgf,x
+        beq f2
+        jsr CHROUT
+        inx
+        bne f1
+f2      rts
+serr    pha
+        ldx #0
+w1      lda msgs,x
+        beq w2
+        jsr CHROUT
+        inx
+        bne w1
+w2      pla
+        jsr prhex
+        lda #13
+        jmp CHROUT
+
+; --- 32 bytes from adr to (zp); C=1 on error
+chunk   lda #32
+        sta cnt
+chunk1  lda #19                 ; progress - cursor top right
+        sta $d3
+        jsr prpos
+        lda #0
+        sta ST
+        lda #DRIVE
+        jsr LISTEN
+        lda #$6f
+        jsr SECOND
+        lda ST
+        bmi c9
+        ldx #0
+c1      lda mrcmd,x
+        jsr CIOUT
+        inx
+        cpx #3
+        bne c1
+        lda adr
+        jsr CIOUT
+        lda adr+1
+        jsr CIOUT
+        lda cnt
+        jsr CIOUT
+        jsr UNLSN
+        lda #DRIVE
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+        lda ST
+        bmi c9
+        ldy #0
+c2      jsr ACPTR
+        sta (zp),y
+        iny
+        cpy cnt
+        bne c2
+        lda ST
+        and #$83                ; timeout / device missing
+        bne c8
+        jsr UNTLK
+        lda zp
+        clc
+        adc cnt
+        sta zp
+        bcc c3
+        inc zp+1
+c3      clc
+        rts
+c8      jsr UNTLK
+c9      sec
+        rts
+
+prpos   lda #$13                ; HOME, then the address top right
+        jsr CHROUT
+        ldx #34
+pp1     lda #$1d
+        jsr CHROUT
+        dex
+        bne pp1
+        lda #$24
+        jsr CHROUT
+        lda adr+1
+        jsr prhex
+        lda adr
+        jsr prhex
+        lda #$13
+        jsr CHROUT
+        ldx #8                  ; cursor back below the messages
+pp2     lda #$11
+        jsr CHROUT
+        dex
+        bne pp2
+        rts
+
+prhex   pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr ph1
+        pla
+        and #$0f
+ph1     cmp #10
+        bcc ph2
+        adc #6
+ph2     adc #$30
+        jmp CHROUT
+
+prdec   ldx #$2f                ; 0-99
+        sec
+pd1     inx
+        sbc #10
+        bcs pd1
+        adc #$3a
+        pha
+        txa
+        cmp #$30
+        beq pd2
+        jsr CHROUT
+pd2     pla
+        jmp CHROUT
+
+msg1    .byt 147, "SAVE THE 1541 STATE (DEVICE 8)", 13
+        .byt "SAVING TO DEVICE ", 0
+msg2    .byt 13, 13, "NUMBER 0-9 FOR 1541DUMPN ? ", 0
+msgok   .byt 13, "SAVED.", 13, 0
+msgr    .byt 13, "1541 NOT RESPONDING AT $", 0
+msgf    .byt 13, "1541 (DEVICE 8) NOT PRESENT ON THE BUS", 13, 0
+msgs    .byt 13, "SAVE FAILED, ERROR ", 0
+mrcmd   .byt "M-R"
+fname   .byt "1541DUMP0"
+ldev    .byt 0
+adr     .word 0
+cnt     .byt 0

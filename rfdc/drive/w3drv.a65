@@ -1,0 +1,913 @@
+; w3drv.a65 - 1541 - write data blocks, GCR from the C64 (xa)
+; Job $E0 at $0500 (job 2), re-enters itself for each track.
+; First start - calibrate the lines, wait for the disk change (write protect
+; edges - 4 with a writable, 3 with a protected source), 1.5 s spin-up.
+; Per sector - ready (CLK released), receive 327 bytes (2 compare bytes + 325 GCR),
+; busy (CLK low), find the header (byte 0 = $52, sector bits in bytes 2/3),
+; wait 13 bytes, 5 sync, write 325 GCR bytes.
+; Receive per byte - mark = DATA released; pairs at mark +12/24/36/48 (C64),
+; read at +15/27/39/51 after detection; end = DATA low.
+
+PB      = $1800
+DSKCNT  = $1c00
+DATA2   = $1c01
+DDRA2   = $1c03
+PCR2    = $1c0c
+HDR2T   = $0a
+ERRR    = $f969
+BUF     = $0300
+#ifndef MESS
+#define IVFY 1              ; checksum per track in the write job
+#endif
+SA      = BUF               ; stripes
+SB      = BUF+110
+SC      = BUF+220
+NTRK    = SA+109            ; block byte 327
+kd      = $a2                  ; after mb3 - reported as well
+secs    = $8c
+tries   = $8d
+edges   = $8e
+wpst    = $8f
+errs    = $90
+rp      = $91
+fc      = $93
+fs      = $95
+to1     = $96
+to2     = $97
+hkx     = $98
+hkn     = $9d
+fhx     = $99
+fgl     = $9a
+fgy     = $9b
+fty     = $9c
+mk2     = $9e
+mk3     = $9f
+mb2     = $a0
+mb3     = $a1
+hk2     = $04f0             ; variables after the parameter block (not DOS zero page)
+hk3     = $04f1
+hraw    = $04f5
+vok     = $99               ; IVFY - cells of the format part (fhx, fs, fty, fgl, fgy, to1, to2,
+vsy     = $95               ; fc), free during the verify
+vex     = $9c
+vk2     = $9a
+vk3     = $9b
+vs2     = $96
+vs1     = $97
+vk      = $93
+vend    = $94
+vlast   = $9d               ; IVFY - hkn (rdhdr only)
+secn    = $8f               ; IVFY - wpst (only used without NOWP)
+#ifndef MESS
+PAR     = $0300             ; parameter block in the receive buffer (track 1 or before
+                            ; formatting, before the first block), page 4 for code (format)
+#else
+PAR     = $0300             ; MESS - parameter block in the receive buffer (track 1 only, before the first
+                            ; block), $044A-$04EF for measuring code and table
+#endif
+
+        * = $0500
+
+job     sei
+        lda #$ee
+        sta PCR2
+        lda frst
+        beq jt
+        lda #0                  ; lines released - calibration
+        sta PB
+        sta errs
+        jsr rd4
+        sta kd
+        lda #$08                ; busy
+        sta PB
+        jsr mrev                ; measure and report the revolution time
+#ifndef NOWP
+        jsr wpwait
+#endif
+        lda #0
+        sta frst
+jt
+#ifdef MESS
+        jsr mstart              ; start of the track - time since the last track, clear the table
+#endif
+        lda $43                 ; sectors per track - from the DOS ($F358, set with the density)
+        ldx HDR2T
+        cpx #36                 ; tracks 36-40 - the DOS calculates a wrong zone there ($F24B
+        bcc js                  ; returns X = $FE) - density 2 instead of 0, $43 invalid. Set it
+        lda DSKCNT              ; ourselves (a track 36 written with density 2 cannot be read by
+        and #$9f                ; TransWarp on a real drive; VICE does not show this). Valid
+        sta DSKCNT              ; until the next job, i.e. for format, write and verify.
+        lda #17
+js      sta secs
+#ifdef IVFY
+        sta secn                ; sectors of the track (for the checksum)
+#endif
+        lda fmode
+        bne jf
+        jsr rdhdr               ; read the next header, report sector bits and ID
+        ldx HDR2T               ; track 1 - decision block follows
+        dex
+        bne sl
+jf      jsr rxpar               ; parameter block to PAR
+        lda PAR                 ; bit 7 - format
+#ifdef TLOG
+        ldx HDR2T
+        sta $0100,x
+        lda PAR
+#endif
+#ifdef SET0101
+        ldx #$80
+        stx $0101
+#endif
+#ifdef LOG2
+        ldx HDR2T
+        sta $0200,x
+        lda PAR
+#endif
+        bpl sl
+#ifndef MESS
+        jsr format
+#endif
+#ifndef NOFONLY
+        lda PAR                 ; bit 6 - format only (empty track). Not with BIT/BVC -
+        asl                     ; in the drive V is set by the hardware (byte ready, SO pin)
+        bpl sl
+fonly   lda PAR+214             ; next track
+        jmp te
+#else
+#ifdef PAD11
+        jmp sl
+        .dsb 5, $ea
+#endif
+#endif
+#ifndef MESS
+sl      jsr rxblk
+sl1     jsr findhdr
+        bcs serr
+        jsr wrblk
+sn      dec secs
+        bne sl
+#ifdef IVFY
+        lda vfyd                ; verify - one revolution of checksums, result to the C64
+        beq sn9
+        jsr vtrk
+sn9
+#endif
+        lda NTRK                ; next track from the C64 (fill byte), 36 = end
+#else
+sl      jsr mt0                 ; MESS - time for receiving
+        jsr rxblk
+        jsr mrx
+sl1     jsr findhdr
+        bcs serr
+        jsr wrblk               ; (timing critical - nothing between findhdr and wrblk)
+        jsr mhd                 ; time until the end of writing, skipped blocks
+sn      dec secs
+        bne sl
+        jsr mend                ; write the measuring sector, A = next track
+#endif
+te      sta HDR2T
+        cmp #41                 ; 41 = end (up to track 40)
+        bcs tend
+        lda #$e0
+        jmp ERRR
+; End - restart the drive like UJ. $90-$A2 are DOS cells, buffer table from $99.
+; With a return into the DOS the 1541 accepted no further commands.
+tend    jmp ($fffc)
+serr    inc errs
+        jmp sn
+
+; 3 bytes per mark, stored in three stripes
+; (byte 3k -> SA+k, 3k+1 -> SB+k, 3k+2 -> SC+k), so the index stays below 256.
+; Data block 110 marks (SA/SB/SC = BUF, BUF+110, BUF+220), parameter block 72 marks
+; (PAR, PAR+72, PAR+144 - the C64 sends it reordered, in memory it is linear).
+; Read times after detecting the mark - A +15..+51, B +65..+101,
+; C +114..+150 (13 instead of 14 cycles after B - the PAL drift grows, so C is centred).
+; All stripes in page 3 - only the low bytes of B/C and the count change.
+rxpar
+#ifndef NOSYNC
+        lda HDR2T               ; sync - report the track, then ready
+        jsr sbyte
+#endif
+        lda #<(PAR+72)
+        sta rb+1
+        lda #<(PAR+144)
+        sta rc+1
+        lda #72
+        bne rxgo
+rxblk   lda #<SB
+        sta rb+1
+        lda #<SC
+        sta rc+1
+        lda #110
+#ifdef IVFY
+        bne rxgo
+rxtab   lda #<SB                ; verify - expectation table, 42 marks (2 per sector)
+        sta rb+1
+        lda #<SC
+        sta rc+1
+        lda #42
+#endif
+rxgo    sta rn+1
+        ldx #0
+        lda #0                  ; ready
+        sta PB
+ra      lda #1
+ra1     bit PB                  ; mark - DATA released
+        bne ra1
+        nop
+        nop
+        nop
+        bit $00
+        lda PB                  ; +15
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +27
+        asl
+        asl
+        asl
+        nop
+        eor PB                  ; +39
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +51
+        sta SA,x
+        bit $00
+        nop
+        lda PB                  ; +65
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +77
+        asl
+        asl
+        asl
+        nop
+        eor PB                  ; +89
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +101
+rb      sta SB,x
+        nop
+        nop
+        lda PB                  ; +114
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +126
+        asl
+        asl
+        asl
+        nop
+        eor PB                  ; +138
+        asl
+        nop
+        nop
+        nop
+        eor PB                  ; +150
+rc      sta SC,x
+        inx
+rn      cpx #110
+        bne ra                  ; next mark - listens from +168
+        lda #$08                ; busy
+        sta PB
+        rts
+
+; find the header of the sector - C=0 found (after byte 3), C=1 not found
+findhdr lda #64
+        sta tries
+fh      jsr waitsync
+fh3     bit DSKCNT
+        bpl fh3
+        nop
+        nop
+        clv
+fb      bvc fb
+        lda DATA2
+        clv
+        cmp #$52
+        bne fn
+fb1     bvc fb1
+        clv
+fb2     bvc fb2
+        lda DATA2
+        clv
+        and #$0f
+#ifndef MESS
+        cmp BUF
+#else
+        cmp cv0                 ; MESS - compare values outside BUF (measuring sector)
+#endif
+        bne fn
+fb3     bvc fb3
+        lda DATA2
+        clv
+        and #$fc
+#ifndef MESS
+        cmp SB
+#else
+        cmp cv1
+#endif
+        bne fn
+        clc
+        rts
+fn      dec tries
+        bne fh
+        sec
+        rts
+
+; Write the data block - from header byte 17 - 5 sync, 325 GCR bytes. From the
+; stripes (GCR byte k = block byte k+2 - SC+0, then SA/SB/SC+1 .. +108).
+; wpre - wait 13 bytes, write on, 5 sync (jsr costs 12 cycles, less than one byte).
+wrblk   jsr wpre
+        ldx #0
+        lda SC,x
+wt0     bvc wt0
+        clv
+        sta DATA2
+        inx
+wt1     lda SA,x
+wt2     bvc wt2
+        clv
+        sta DATA2
+        lda SB,x
+wt3     bvc wt3
+        clv
+        sta DATA2
+        lda SC,x
+wt4     bvc wt4
+        clv
+        sta DATA2
+        inx
+        cpx #109
+        bne wt1
+wt9     lda #$55                ; one gap byte, so that byte 324 is written completely
+wt5     bvc wt5
+        clv
+        sta DATA2
+        jmp fo9
+wpre    ldx #13
+w1      bvc w1
+        clv
+        dex
+        bne w1
+        lda #$ff
+        sta DDRA2
+        lda PCR2
+        and #$1f
+        ora #$c0
+        sta PCR2
+        lda #$ff
+        ldx #5
+        sta DATA2
+        clv
+w2      bvc w2
+        clv
+        dex
+        bne w2
+        rts
+
+waitsync bit DSKCNT
+        bpl waitsync
+ws2     bit DSKCNT
+        bmi ws2
+        rts
+
+frst    .byt 1
+
+; read the next header and report it - byte 2 & $0f, byte 3 & $fc, bytes 5, 6, 7
+; (ID). No header within ~2 revolutions -> $ff as first byte.
+rdhdr   jsr rdkey
+        bcc rd1
+        lda #$ff
+        sta hk2
+rd1     lda #2                  ; ID only on track 1
+        ldx HDR2T
+        dex
+        bne rd0
+        lda #5
+rd0     sta hkn
+        ldx #0
+rd2     lda hk2,x
+        stx hkx
+        jsr sbyte
+        ldx hkx
+        inx
+        cpx hkn
+        bne rd2
+        rts
+
+; read a header (bytes 0..7) with time limit - C=1 nothing found
+rdkey   lda #0
+        sta to1
+        lda #6
+        sta to2
+rk0     jsr synct
+        bcs rk9
+rk3     bit DSKCNT
+        bpl rk3
+        nop
+        nop
+        clv
+rk4     bvc rk4
+        lda DATA2
+        clv
+        cmp #$52
+        bne rk0
+        ldx #0
+rk5     bvc rk5                 ; bytes 1..7
+        lda DATA2
+        clv
+        sta hraw,x
+        inx
+        cpx #7
+        bne rk5
+        lda hraw+1              ; byte 2
+        and #$0f
+        sta hk2
+        lda hraw+2              ; byte 3
+        and #$fc
+        sta hk3
+        lda hraw+4              ; byte 5
+        sta hk2+2
+        lda hraw+5              ; byte 6
+        sta hk2+3
+        lda hraw+6              ; byte 7
+        and #$f0
+        sta hk2+4
+        clc
+rk9     rts
+
+; let the current sync pass, wait for the next - with time limit (to1/to2), C=1 timeout
+synct   ldy #0
+st1     bit DSKCNT
+        bmi st3
+        dey
+        bne st1
+        jsr tdec
+        bcc st1
+        rts
+st3     bit DSKCNT
+        bpl st8
+        dey
+        bne st3
+        jsr tdec
+        bcc st3
+        rts
+st8     clc
+st9     rts
+tdec    dec to1
+        bne td1
+        dec to2
+        bne td1
+        sec
+        rts
+td1     clc
+        rts
+
+#ifndef MESS
+#endif
+fo9     bvc fo9
+        jmp $fe00
+
+; send a byte slowly - per bit set DATA, CLK ~100 us released (valid), CLK low
+sbyte   pha                     ; send only when the C64 listens (DATA released). Without this
+        lda #1                  ; handshake bits got lost while the C64 was still busy (captab,
+sbw     bit PB                  ; REU access) - wrong track 1 header, write part in the
+        bne sbw                 ; wrong branch
+        pla
+        ldx #8
+sby1    asl
+        pha
+        lda #$08                ; CLK low, DATA released
+        bcc sby2
+        lda #$0a                ; CLK low, DATA low = 1
+sby2    sta PB
+        jsr us50
+        and #$02                ; CLK released - bit valid
+        sta PB
+        jsr us50
+        jsr us50
+        lda #$08                ; CLK low, DATA released
+        sta PB
+        jsr us50
+        pla
+        dex
+        bne sby1
+        rts
+us50    ldy #9
+u1      dey
+        bne u1
+        rts
+fmode   .byt 0
+#ifdef IVFY
+; Verify - header - skip byte 1, keep 2 and 3, find the entry for it -> vex
+; ($FF = none)
+vhdr
+vc3     bvc vc3
+        clv
+vc4     bvc vc4
+        lda DATA2
+        clv
+        and #$0f
+        sta vk2
+vc5     bvc vc5
+        lda DATA2
+        clv
+        and #$fc
+        sta vk3
+        ldx vlast               ; search from the last entry found - the expectation is in
+        ldy #21                 ; track order, the next sector is mostly the next
+vcl     lda SA,x                ; entry (the search must be done before the sync of the
+        cmp vk2                 ; data block, ~13 bytes after header byte 3)
+        bne vcn
+        lda SB,x
+        cmp vk3
+        beq vcf
+vcn     inx
+        inx
+        cpx #42
+        bne vcm
+        ldx #0
+vcm     dey
+        bne vcl
+        ldx #$ff
+        bne vcg
+vcf     stx vlast
+vcg     jmp vcg1
+#endif
+#ifdef MESS
+mend2   lda #0                  ; DOS - checksum, GCR (buffer $0300, mark $07)
+        sta $30
+        lda #3
+        sta $31
+        jsr $f5e9
+        sta $3a
+        lda #7
+        sta $47
+        jsr $f78f
+        jsr findhdr             ; last sector written (cv0/cv1)
+        bcs me9
+        jsr wpre                ; linear as the DOS - $01BB-$01FF, then $0300-$03FF
+        ldy #$bb
+ml1     lda $0100,y
+ml1b    bvc ml1b
+        clv
+        sta DATA2
+        iny
+        bne ml1
+ml2     lda $0300,y
+ml2b    bvc ml2b
+        clv
+        sta DATA2
+        iny
+        bne ml2
+        jsr wt9                 ; $55, last byte, back to read
+me9     jsr mt0
+        lda sv2
+        rts
+#endif
+
+#ifdef IVFY
+        .dsb $07ff-*, 0
+vfyd    .byt 0                  ; verify on (the C64 sets the byte before the upload)
+#else
+        .dsb $0800-*, 0
+#endif
+
+; ---- once, lies in the receive buffer (overwritten afterwards)
+        * = $0300
+; Measure a revolution - read header X, start VIA1 T1 free running (latch 27000,
+; period 27002), find the same header again, read the counter, report 2 bytes
+mrev    jsr rdkey
+        bcc mr0
+        jmp mr9
+mr0
+        lda hk3
+        sta mk3
+        lda hk2
+        sta mk2
+        lda #$40                ; VIA1 T1 free running for the measurement
+        sta $180b
+        lda #<27000
+        sta $1806
+        lda #>27000
+        sta $1807
+        sta $1805               ; start
+mr1     jsr rdkey
+        bcc mr1a
+        jmp mr9
+mr1a
+        lda hk2
+        cmp mk2
+        bne mr1
+        lda hk3
+        cmp mk3
+        bne mr1
+        lda $1805
+        sta mk2
+        lda $1804
+        sta mk3
+        lda $1805
+        cmp mk2
+        beq mr2
+        sta mk2
+        lda #$ff
+        sta mk3
+mr2     lda #0
+        sta $180b               ; T1 back to one-shot as the DOS has it. The DOS uses T1 as
+        sta to1                 ; timer (sync search, serial on the 1541-II from $FF20) - left
+                                ; free running, the 1541 accepted no further commands
+        lda #6
+        sta to2
+        jsr synct               ; byte time - 256 bytes in the following data block (VIA1 T2)
+mr3     bit DSKCNT
+        bpl mr3
+        clv
+        ldx #$ff
+        stx $1808
+        ldy #0
+mr4     bvc mr4                 ; first byte
+        clv
+        stx $1809               ; T2 start
+mr5     bvc mr5
+        clv
+        dey
+        bne mr5
+        lda $1808               ; same distance to the byte as the start
+        ldy $1809
+        cmp #4                  ; lo read just before the overflow -> hi already further
+        bcs mr6
+        iny
+mr6     eor #$ff                ; 256 bytes = $ffff - T2
+        sta mb2
+        tya
+        eor #$ff
+        sta mb3
+        ldx #0
+mr7     lda mk2,x
+        stx hkx
+        jsr sbyte
+        ldx hkx
+        inx
+        cpx #5                  ; mk2, mk3, mb2, mb3, kd
+        bne mr7
+        rts
+mr9     = mr7
+
+; 4 reads as when receiving (calibration, lines released)
+rd4     lda PB
+        asl
+        eor PB
+        asl
+        asl
+        asl
+        eor PB
+        asl
+        eor PB
+        rts
+
+#ifndef NOWP
+; disk change - count edges of the write protection (bit 4), debounced
+wpwait  lda DSKCNT
+        and #$10
+        sta wpst
+        ldx #4                  ; writable source - 4 edges
+        tay
+        bne ww0
+        dex                     ; protected source - 3
+ww0     stx edges
+ww1     jsr msr
+        cmp wpst
+        beq ww1
+        ldx #20                 ; 20 ms stable?
+ww2     jsr msr
+        cmp wpst
+        beq ww1                 ; bouncing
+        dex
+        bne ww2
+        sta wpst
+        dec edges
+        bne ww1
+        lda wpst                ; writable now?
+        beq ww9
+        ldx #6                  ; 1.5 s spin-up, the state must stay
+ww3     ldy #250
+ww4     jsr msr
+        beq ww8
+        dey
+        bne ww4
+        dex
+        bne ww3
+        rts
+ww8     sta wpst                ; changed again - 2 more edges
+ww9     lda #2
+        sta edges
+        jmp ww1
+
+; wait ~1 ms, then read the write protect bit
+msr     lda #200                ; C does not matter - only the first step counts differently
+m1      sbc #1
+        bne m1
+        lda DSKCNT
+        and #$10
+        rts
+
+
+#endif
+
+initend
+
+#ifndef MESS
+; Page 4 (free, PAR lies in $0300) - format, after the receive buffer
+; (stripe SC reaches $0449 - code must start after it)
+        .dsb $0400-*, 0
+        * = $0400
+        .dsb $044a-*, 0
+#include "w3fmt.inc"
+        jmp fo9
+#ifdef IVFY
+vok9    lda #$fe                ; verify - entry used (header byte & $0F is never $FE)
+        sta SA,y
+        inc vok
+        lda vok
+        cmp secn
+        bne vcxj
+vc9     lda secn                ; result - sectors not confirmed
+        sec
+        sbc vok
+        jmp sbyte
+vcxj    jmp vcx
+#endif
+        .dsb $04f0-*, $ee       ; (check - $04F0-$04FB hk2/hraw)
+        .dsb $0500-*, 0
+; --- IVFY - verify in the write job, code in page 1 $0146-$01B9 (not used by the DOS -
+; stack $0100-$0145, GCR overflow from $01BB; the C64 loads $0146-$015F with its own M-W).
+; Expectation from the C64 right after the last block (per sector mark 2e = header byte 2 & $0F,
+; 3 & $FC, sum 1; mark 2e+1 = sum 2 - the C64 calculated them during the previous track),
+; then read one revolution - find the entry for each header (vhdr),
+; sum over the following data block (325 GCR bytes, not converted) -
+; s1 = s1 + b + C, s2 = s2 + s1 + C (the carry runs through, 23 cycles per byte). If it
+; matches, the entry is used. End when all sectors match or after 48 syncs.
+; To the C64 - number of sectors not confirmed (0 = good).
+        * = $0146
+vtrk    jsr rxtab
+        lda #0
+        sta vok
+        sta vlast
+        lda #100                ; at most ~2 revolutions
+        sta vsy
+vcx     lda #$ff
+        sta vex
+vc1     dec vsy
+        beq vc9j
+        jsr waitsync
+vc0     bit DSKCNT              ; end of the sync
+        bpl vc0
+        clv
+vc2     bvc vc2
+        lda DATA2
+        clv
+        cmp #$52
+        beq vhdj
+        cmp #$55
+        bne vc1
+        sta vs2                 ; data block - A = first byte, 324 more = 4 x 81
+        tax
+        lda #4
+        sta vk
+        txa
+        clc
+vd0     ldy #81                 ; A = s1. Read DATA2 right after "byte ready" - port A runs
+vd1     bvc vd1                 ; without latch (acroff), the next bit already changes it
+        adc DATA2
+        tax
+        adc vs2
+        clv                     ; only after the last ADC - ADC sets V (= "byte ready")
+        sta vs2
+        txa
+        dey
+        bne vd1
+        dec vk
+        bne vd0
+        ldy vex
+        bmi vcx
+        txa
+        cmp SC,y
+        bne vcx
+        lda vs2
+        cmp SA+1,y
+        bne vcx
+        jmp vok9
+vc9j    jmp vc9
+vhdj    jmp vhdr
+vcg1    stx vex
+        jmp vc1
+        .dsb $01ba-*, $ee       ; (check - GCR overflow from $01BB)
+        .dsb $0200-*, 0
+#endif
+
+#ifdef MESS
+; =====================================================================================
+; RFDC-MEASURE - measured values per track (diagnostic build, only with -DMESS). After the
+; data blocks of a track the last sector written on this track is written once more,
+; with zero page $00-$7F + $0480-$04FF (measuring table MT from $0488). The DOS routines
+; $F5E9 (checksum) and $F78F (GCR, in place, overflow $01BB-$01FF) convert it -
+; so it is copied to $0300 first. Times with VIA1 T2 ($1808/$1809, not used by the DOS),
+; counting down from $FFFF, resolution 1 us, overflow after 65.5 ms (then the number
+; of skipped blocks helps).
+; MT +0 "MESS", +4 track, +6 errs, +7 entries*4, +8/+9 time since the end of the last track
+; (stepping and DOS until job start, lo/hi, overflows after 65.5 ms), from +16 per sector
+; 4 bytes - other syncs up to the matching header (2 per sector), time block received -> end of write lo/hi
+; (includes the write itself, ~345 byte times), receive time hi (256 us).
+; Nothing is measured between findhdr and wrblk - the 13 bytes of waiting count there.
+        .dsb $0400-*, 0
+        * = $0400
+        .dsb $044a-*, 0
+cv0     .byt 0
+cv1     .byt 0
+mi      .byt 0
+sv2     .byt 0
+; --- start T2 from $FFFF
+mt0     lda #$ff
+        sta $1808
+        sta $1809
+        rts
+; --- time since mt0 -> A lo, X hi (as mrev - lo just before the overflow)
+tread   lda $1808
+        ldx $1809
+        cmp #4
+        bcs tr1
+        inx
+tr1     eor #$ff
+        pha
+        txa
+        eor #$ff
+        tax
+        pla
+        rts
+; --- block received - receive time (hi), keep the compare values, restart the clock
+mrx     jsr tread
+        ldy mi
+        txa
+        sta MT+19,y
+        lda BUF
+        sta cv0
+        lda SB
+        sta cv1
+        jmp mt0
+        .dsb $0488-*, $ee       ; (check - the code must not reach the table)
+MT      .byt "MESS"
+        .dsb $0500-*, 0         ; ($04F0-$04FB hk2/hraw - rdhdr overwrites them)
+
+        * = $0160
+; --- header found - waiting time and skipped blocks
+mhd     jsr tread
+        ldy mi
+        sta MT+17,y
+        txa
+        sta MT+18,y
+        lda #64
+        sec
+        sbc tries
+        sta MT+16,y
+        tya
+        clc
+        adc #4
+        sta mi
+        rts
+; --- start of the track - time since mend (stepping + DOS), track, table from the start
+mstart  jsr tread
+        sta MT+8
+        stx MT+9
+        lda HDR2T
+        sta MT+4
+        lda #0
+        sta mi
+        rts
+; --- end of the track - write the measuring sector (last sector written), A = next track
+mend    lda NTRK
+        sta sv2
+        lda errs
+        sta MT+6
+        lda mi
+        sta MT+7
+        ldx #$7f
+mc      lda $00,x
+        sta $0300,x
+        lda $0480,x
+        sta $0380,x
+        dex
+        bpl mc
+        jmp mend2
+        .dsb $01ba-*, $ee       ; (check - GCR overflow from $01BB)
+        .dsb $0200-*, 0         ; upload $0160-$01FF (5 x 32 bytes)
+#endif

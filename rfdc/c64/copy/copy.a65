@@ -1,0 +1,910 @@
+; RFDC - REU Fast Disk Copy - copier
+#include "stamp.inc"            ; STAMP - build stamp (from build.sh)
+#ifndef MESS
+#define IVFY 1                  ; verify in the write job (checksum per track)
+#endif
+; Reads a 1541 disk into the REU (n3drv, every 3rd GCR byte per transfer, a start
+; mark per byte) and writes it back (w3drv) with verify, optionally only the used
+; tracks (BAM), further copies from the REU. Finds the KFF2 and the 1541 (devices.inc),
+; source ID by I0, target disk by key, write protection and format check. Formats
+; with the quick format of the format part (format.a65 built with -DKOPIE, copied to
+; $8200 at start). w3drv with -DNOWP (does not wait for a disk change).
+;
+; Per track S*335 bytes are received to $2000 and copied by REU to track*$2000.
+; Border = track mod 16, background = track / 16. $f6 = 2 done.
+
+SETLFS  = $ffba
+GETIN   = $ffe4
+CHKIN   = $ffc6
+CHRIN   = $ffcf
+JIFFY   = $a2
+SETNAM  = $ffbd
+OPEN    = $ffc0
+CHKOUT  = $ffc9
+CHROUT  = $ffd2
+CLRCHN  = $ffcc
+CLOSE   = $ffc3
+PA2     = $dd00
+REU     = $df00
+K       = $06
+bp      = $fb
+np      = $fd
+trk     = $fe
+bstart  = $fa
+
+        * = $07ff
+        .word $0801
+        .word basend, 10
+        .byt $9e, "2061", 0
+basend  .word 0
+        jmp main             ; $080D - KFFU table for the KFF2 menu (folder utilities)
+        .byt "KFFU", 1, 2
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC copy", 0
+        .byt "F", "W", "D", "6", "4", "G", "6", "4", "Write to disk (RFDC)", 0
+
+KGER    = $8200                 ; format part (format.a65 -DKOPIE)
+KSID    = $8203
+KZIEL   = $8206
+KSETID  = $8209                 ; A = ID1, X = ID2 (image from the REU)
+KGETID  = $820C                 ; -> A = ID1, X = ID2
+KREU    = $820F                 ; A = "G" / "A" - conversion in the KFF2 (C = 1 without KFF2)
+KSAVE   = $8212                 ; save G64 to SD (/RFDC/)
+KLOAD   = $8215                 ; key I - load an image from SD (C = 1 cancelled)
+KKFF    = $8218                 ; -> A = KFF2 device (0 = none)
+KFDEV   = $821B                 ; A = device of the 1541
+
+main    lda #0
+        sta $f6
+        jsr lesbar
+        lda #<kfmtblob          ; copy the format part to $8200
+        sta bp
+        lda #>kfmtblob
+        sta bp+1
+        lda #<KGER
+        sta np
+        lda #>KGER
+        sta np+1
+        ldx #>(kfmtend-kfmtblob+255)
+        ldy #0
+kc1     lda (bp),y
+        sta (np),y
+        iny
+        bne kc1
+        inc bp+1
+        inc np+1
+        dex
+        bne kc1
+        jsr jobrd               ; write job from the KFF2 menu? (cleared at once)
+        lda #$93
+        jsr CHROUT
+        ldx #0
+kc2     lda msgt,x
+        beq kc3
+        jsr CHROUT
+        inx
+        bne kc2
+kc3     jsr lay                 ; REU size -> layout (1 MB or 512K)
+        bcc kc3a
+        jsr prt0
+        .byt "REU TOO SMALL - 512K NEEDED", 13, 0
+        lda #0
+        sta $c6
+        jmp kc6
+kc3a    jsr KGER                ; find the KFF2 and the 1541
+        sta fdv
+        bcc kc4
+        ldx #0
+kc5     lda msgx,x
+        beq kc6
+        jsr CHROUT
+        inx
+        bne kc5
+        lda #0
+        sta $c6
+kc6     jsr GETIN
+        beq kc6
+        jmp fdone
+kc4     lda autom               ; job - drive from the job (8-11, 0 = as found)
+        beq kc4a
+        lda jdrv
+        bne kc4c
+        lda fdv                 ; automatic - the 1541 found (never the KFF2)
+        sta jdrv
+        bne kc4a
+kc4c    jsr KKFF
+        cmp jdrv
+        bne kc4b
+        jsr prt0
+        .byt 13, 18, "DRIVE ", 0
+        lda jdrv
+        jsr pzahl
+        jsr prt0
+        .byt " IS THE KFF2", 146, 13, 0
+        jmp kc6
+kc4b    lda jdrv
+        sta fdv
+        jsr KFDEV
+kc4a    jsr bereit              ; 1541 ready on the bus? (else chk15 reports later)
+        lda #15
+        ldx fdv
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        jsr chk15                 ; I0
+        lda #$49
+        jsr CHROUT
+        lda #$30
+        jsr CHROUT
+        jsr CLRCHN
+        lda autom
+        beq pq0x
+        jmp auto                ; write job - own question
+pq0x
+        ldx #0
+pq      lda msgq,x
+        beq pqe
+        jsr CHROUT
+        inx
+        bne pq
+pqe     lda #0                  ; switches off (vflag is in the zero page, BASIC leaves values there)
+        sta vflag
+        sta bflag
+        sta eflag
+#ifdef IVFY
+        lda #1                  ; always format (in the write job, source ID) and
+        sta vflag               ; always verify
+        sta eflag
+#endif
+#ifdef AUTOKEY
+        lda #1                  ; test - no key, with verify
+        sta vflag
+#ifdef AUTOB
+        sta bflag               ; test - used tracks only
+#endif
+#ifdef AUTOE
+        sta eflag               ; test - exact (source ID)
+#endif
+        jmp pq5
+#endif
+#ifndef IVFY
+        jsr pshow
+#endif
+        lda #0                  ; flush the keyboard buffer - only keys after the question count
+        sta $c6
+pq9     jsr GETIN               ; V = verify, B = used tracks only (toggle), RUN/STOP = end, else start
+        beq pq9
+        cmp #$03
+        bne pq0
+        jmp fdone
+pq0
+        and #$7f
+        cmp #$76
+        bne pq1
+        lda #$56
+pq1     cmp #$62
+        bne pq1e
+        lda #$42
+pq1e    cmp #$66
+        bne pq1i
+        lda #$46
+pq1i    cmp #$69                ; I = write the image from the REU (without reading)
+        beq pqi
+        cmp #$49
+        bne pq2
+pqi     lda #1
+        sta imgflag
+        cli
+        jsr KLOAD               ; with KFF2 - image from SD (or the REU contents)
+        bcc pqi1
+        jmp pk9                 ; not loaded - back to the selection
+pqi1    jmp pskip
+pq2
+#ifdef IVFY
+        jmp pq5                 ; any other key - start
+#endif
+        cmp #$56
+        bne pq3
+        lda vflag
+        eor #1
+        sta vflag
+        jmp pqs
+pq3     cmp #$42
+        bne pq3e
+        lda bflag
+        eor #1
+        sta bflag
+        jmp pqs
+pq3e    cmp #$46                ; F = format (source ID, else the headers of a formatted target stay)
+        bne pq5
+        lda eflag
+        eor #1
+        sta eflag
+pqs     jsr pshow
+        jmp pq9
+pshow   lda #$2d                ; display top right - F / V / B or -
+        ldx eflag
+        beq pq4e
+        lda #$06
+pq4e    sta $0400+35
+        lda #$2d
+        ldx vflag
+        beq pq4
+        lda #$16
+pq4     sta $0400+37
+        lda #$2d
+        ldx bflag
+        beq pq6
+        lda #$02
+pq6     sta $0400+39
+        rts
+pq5     lda #35                 ; read the disk - 35 tracks (probe for 40 tracks follows)
+        sta ntr
+        lda #36
+        sta etr
+#ifdef MESS
+        lda #0                  ; RFDC-MEASURE - the write code does not format itself (B off)
+        sta bflag
+#endif
+        jsr tstart              ; time of reading (with source ID and BAM)
+        jsr KSID                ; source ID (for formatting the target)
+        jsr p36                 ; 40 tracks? (headers with track 36)
+        bcc pq5a
+        lda #40
+        sta ntr
+        lda #41
+        sta etr
+pq5a
+        lda #0
+        sta imgflag
+        lda #CAPB               ; capture (1 MB from $60000 - the KFF2 builds the G64 from REU 0)
+        sta rbank
+#ifdef SKIPRD
+        jmp pskip               ; test - the REU is already filled
+#endif
+        lda #1
+        sta rdup
+        lda bflag
+        beq pf
+        ldx #40                 ; first only track 18 (BAM)
+pb1     lda #0
+        sta rdu,x
+        dex
+        bne pb1
+        lda #1
+        sta rdu+18
+        lda #18
+        sta rdstart
+        jsr rdall
+        jsr bamdec
+        ldx #40                 ; then the other used tracks
+pb2     lda used,x
+        sta rdu,x
+        dex
+        bne pb2
+        lda #0
+        sta rdu+18
+        lda #1                  ; upload the read code again - after the first pass
+        sta rdup                ; (WPSW) the DOS cleans up at the next command
+        sta rdstart
+pf      jsr rdall
+        jsr prt0
+        .byt 13, "READ", 0
+        jsr tprint
+        lda #13
+        jsr CHROUT
+        jsr infow               ; info block (tracks, ID) to the REU
+        lda #"G"                ; with KFF2 - capture -> G64 from REU 0 (saved in the KFF2 menu)
+        jsr KREU
+pskip   lda imgflag             ; key I - image from the REU
+        beq pk1
+        lda #"A"                ; with KFF2 - G64 -> capture; without (or without a G64) the
+        jsr KREU                ; capture already in the REU is used
+        jsr infor
+        bcc pk1
+        ldx #0                  ; no image - message, back to the selection (switches stay)
+pk0     lda msgg,x
+        beq pk9
+        jsr CHROUT
+        inx
+        bne pk0
+pk9     lda #0
+        sta $c6
+        jmp pq9
+pk1     lda imgflag             ; write the image - ID from the info block
+        beq pk2
+        lda gid1
+        ldx gid2
+        jsr KSETID
+pk2
+        jsr wphase
+        lda wabort              ; target cancelled - the REU stays for further copies
+        bne fin
+        jsr neustart            ; the 1541 restarts after writing (w3drv tend)
+        jsr chk15               ; I0 - after the restart the DOS knows neither the head position
+        lda #$49                ; nor the disk; the verify read job hangs otherwise
+        jsr CHROUT
+        lda #$30
+        jsr CHROUT
+        jsr CLRCHN
+        lda vflag
+        beq fin
+#ifdef ZEIT
+        jsr zshow               ; test - time per track (10 ms)
+#endif
+#ifdef IVFY
+        jsr vshow               ; verify ran in the write job
+#else
+        jsr vphase
+#endif
+fin     lda #2
+        sta $f6
+#ifdef AUTOREP
+        dec autorep             ; test - further copies without key
+        bmi fdone
+        jmp pskip
+autorep .byt AUTOREP
+#endif
+#ifndef AUTOKEY
+        cli                     ; another copy from the REU?
+        jsr lesbar
+        ldx #0
+        lda wabort              ; a cancelled target is not reported as done
+        beq fw1
+fw0     lda msga,x
+        beq fw3
+        jsr CHROUT
+        inx
+        bne fw0
+fw1     lda msgw,x
+        beq fw3
+        jsr CHROUT
+        inx
+        bne fw1
+fw3     lda autom               ; job - key, back to the KFF2 menu
+        beq fw3a
+        jsr prt0
+        .byt 13, "PRESS A KEY TO RETURN TO THE KFF2 MENU", 13, 0
+        lda #0
+        sta $c6
+fwa     jsr GETIN
+        beq fwa
+        jmp fdone
+fw3a    ldx #0
+fw4     lda msgn,x
+        beq fw6
+        jsr CHROUT
+        inx
+        bne fw4
+fw6     jsr KKFF                ; with KFF2 - offer to save the image to SD
+        beq fw8
+        ldx #0
+fw7     lda msgs,x
+        beq fw8
+        jsr CHROUT
+        inx
+        bne fw7
+fw8     lda #0                  ; flush the keyboard buffer - else a key still in the buffer
+        sta $c6                 ; starts another copy
+fw2     jsr GETIN
+        beq fw2
+        cmp #$03                ; RUN/STOP = end
+        bne fw5
+        jmp fdone
+fw5     cmp #$20                ; space = another copy, other keys nothing
+        beq fw9
+        cmp #"S"
+        bne fw2
+        jsr KKFF
+        beq fw2
+        jsr KSAVE               ; enter a name, D64 (if lossless) or G64 to /RFDC/
+        jmp fw3
+fw9     jmp pskip
+#endif
+; --- Diagnosis - channel 15 to the 1541 as output. If the 1541 does not answer (or
+; channel 15 is not open), the program reports the error and the caller and ends -
+; else the Kernal would print the commands on the screen and the program run on blind.
+chk15   lda #24                 ; up to ~6 s - the 1541 restarts after writing
+        sta cktry
+ck0     ldx #15
+        jsr CHKOUT
+        bcs ck7
+        rts
+ck7     sta ckerr
+        jsr CLRCHN
+        ldy #0                  ; wait ~0.25 s (also with interrupts disabled)
+        ldx #0
+ck8     dex
+        bne ck8
+        dey
+        bne ck8
+        dec cktry
+        bne ck0
+        lda ckerr
+ck9     sta ckerr
+        jsr CLRCHN
+        pla                     ; return address = caller + 2
+        sta ckpc
+        pla
+        sta ckpc+1
+        cli
+        jsr lesbar
+        ldx #0
+ck1     lda msgk,x
+        beq ck2
+        jsr CHROUT
+        inx
+        bne ck1
+ck2     lda ckerr
+        jsr prhex
+        ldx #0
+ck3     lda msgk2,x
+        beq ck4
+        jsr CHROUT
+        inx
+        bne ck3
+ck4     lda ckpc+1
+        jsr prhex
+        lda ckpc
+        jsr prhex
+        lda #13
+        jsr CHROUT
+        lda #0
+        sta $c6
+ck5     jsr GETIN
+        cmp #$03
+        bne ck5
+        jmp fdone
+; --- Wait until the 1541 is ready on the bus. The 1541 restarts after writing; a
+; Kernal command that hits the restart hangs, as the Kernal waits without a time limit.
+; Probe without Kernal - pull ATN (CLK/DATA released), wait ~1 ms, DATA low = acknowledge
+; (the 1541 acknowledges ATN in hardware once the DOS has set the port direction),
+; release ATN. Every ~20 ms, at most ~5 s.
+; bereit - C=1 no acknowledge (the next command then reports through chk15).
+; After writing - first wait until the 1541 starts its restart (no ATN acknowledge,
+; the port pins are inputs after the reset), then a fixed ~1.2 s for the DOS
+; initialisation (1541-II ROM - $EAA0 to the idle loop $EBE7 = 1.02 s), then check
+; that it acknowledges again. The 1541 goes on writing up to ~1 s after the last
+; block from the C64 - an acknowledge before that still comes from the old state.
+; At most ~5 s for the restart. (A "DOS ready" probe with ATN without a byte reports
+; "ready" too early, 0.16 s after the reset - hence the fixed time.)
+neustart php
+        sei
+        lda #240
+        sta cktry
+ns1     jsr probe
+        bcs ns2                 ; no acknowledge - restart is running
+        jsr p20ms
+        dec cktry
+        bne ns1
+ns2     lda #6                  ; 6 x 0.2 s
+        sta cktry
+ns3     ldy #160
+        jsr pause
+        dec cktry
+        bne ns3
+        plp
+bereit  php                     ; does the 1541 acknowledge ATN? (at most ~5 s)
+        sei
+        lda #240
+        sta cktry
+br1     jsr probe
+        bcc br5
+        jsr p20ms
+        dec cktry
+        bne br1
+        plp
+        sec
+        rts
+br5     plp
+        clc
+        rts
+; pull ATN (CLK/DATA released), ~1 ms, read DATA, release ATN. C=0 - acknowledge (DATA low).
+probe   lda PA2
+        and #$c7
+        ora #$08
+        sta PA2
+        ldx #200
+pr1     dex
+        bne pr1
+        lda PA2
+        tay
+        and #$f7
+        sta PA2
+        tya
+        asl                     ; bit 7 (DATA in, 0 = pulled) -> C
+        rts
+p20ms   ldy #16
+pause   ldx #0                  ; y x ~1.3 ms
+pa1     dex
+        bne pa1
+        dey
+        bne pause
+        rts
+
+prhex   pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr ph1
+        pla
+        and #$0f
+ph1     cmp #10
+        bcc ph2
+        adc #6
+ph2     adc #$30
+        jmp CHROUT
+msgk    .byt 13, 18, "1541 NOT RESPONDING", 146, " (ERROR ", 0
+msgk2   .byt ") AT $", 0
+ckerr   .byt 0
+cktry   .byt 0
+ckpc    .byt 0, 0
+vflag   .byt 0
+
+fdone   lda autom               ; job - back to the KFF2 menu (R-M)
+        beq fdn1
+        lda #"M"
+        jsr KREU
+fdn1    sei                     ; end - reset like SYS 64738 (RFDC uses the zero page of BASIC/Kernal)
+        jmp ($fffc)
+
+; screen on, colours as the other tools (black, white text) - before every wait for the user
+lesbar  lda $d011
+        ora #$10
+        sta $d011
+        lda #0
+        sta $d020
+        sta $d021
+        lda #1
+        sta $0286
+        ldx #25                 ; rebuild the line links of the screen editor ($d9-$f2, 26 bytes) -
+lb0     lda lktab,x             ; the write part uses $f0-$f5 as pointers
+        sta $d9,x
+        dex
+        bpl lb0
+        lda #1
+        ldx #0                  ; colour RAM of the lines with text to white
+lb1     sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $dae8,x
+        inx
+        bne lb1
+        rts
+lktab   .byt $84,$84,$84,$84,$84,$84,$84,$85,$85,$85,$85,$85,$85,$86,$86,$86,$86,$86,$86,$86,$87,$87,$87,$87,$87,$87   ; $80 | page of the line (screen at $0400)
+
+; read all tracks -> REU (bank offset rbank)
+rdall   lda rdup
+        beq mwskip
+        lda #0
+        sta pg
+mwpage  ldx pg
+        lda srclo,x
+        sta src+1
+        lda srchi,x
+        sta src+2
+        lda dsthi,x
+        sta dsth
+        jsr mwone
+        inc pg
+        lda pg
+        cmp #5
+        bne mwpage
+mwskip  jsr mkmap               ; track mask by M-W to $0090
+        jsr chk15
+        ldy #0
+mk1     lda mapcmd,y
+        jsr CHROUT
+        iny
+        cpy #6
+        bne mk1
+        ldy #0
+mk2     lda rmap,y
+        jsr CHROUT
+        iny
+        cpy #5
+        bne mk2
+        jsr CLRCHN
+
+        sei
+        lda $d011               ; screen off (no bad lines)
+        and #$ef
+        sta $d011
+        lda rdstart
+        sta trk
+        lda #1
+        sta $d020
+        lda #0
+        sta $d021
+        jsr acroff              ; VIA2 port A without latch (see acroff)
+        jsr chk15                 ; step rate as TransWarp - M-W $1C07 = $20 (IRQ ~8.2 ms)
+        ldy #0
+jt      lda stepcmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne jt
+        jsr CLRCHN
+        lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
+        jsr jobstart
+        sei
+        lda #$07                ; all lines released, VIC bank 0
+        sta PA2
+wl      bit PA2                 ; drive ready - DATA low
+        bmi wl
+
+tl      lda #0                  ; buffer ends at $8000 + rest
+        sta bp
+        ldx trk
+        sec
+        lda #$80
+        sbc npages,x
+        sta bp+1
+        sta bstart
+        lda nlo,x
+        sta cpyop+1
+        ldy #0
+        jsr rxa
+tr2     ldx trk                 ; track -> REU
+        lda #0
+        sta REU+2
+        sta REU+4
+        sta REU+10
+        lda bstart
+        sta REU+3
+        lda rbank               ; CAPB/VERB -> address from the table (lay)
+        jsr radr
+        lda nlo,x
+        sta REU+7
+        lda npages,x
+        sta REU+8
+        lda #$90
+        sta REU+1
+        inc $d020               ; colour counter
+        lda $d020
+        and #$0f
+        bne tr3
+        inc $d021
+tr3     jsr nextrd
+        sta trk
+        cmp etr
+        beq tr4
+        jmp tl
+tr4     rts
+
+; one page by M-W (src+1/src+2 source, dsth target page)
+mwone   lda #0
+        sta off
+mwloop  jsr chk15               ; (RFDC-MEASURE - with off > 0 from mwloop the rest of the page)
+        lda #$4d
+        jsr CHROUT
+        lda #$2d
+        jsr CHROUT
+        lda #$57
+        jsr CHROUT
+        lda off
+        jsr CHROUT
+        lda dsth
+        jsr CHROUT
+        lda #32
+        jsr CHROUT
+        ldy #0
+mwb     ldx off
+src     lda $ffff,x
+        jsr CHROUT
+        inc off
+        iny
+        cpy #32
+        bne mwb
+        jsr CLRCHN
+        lda off
+        bne mwloop
+        rts
+
+#include "k3write.a65"
+#include "k3verify.a65"
+#include "k3bam.a65"
+#include "k3img.a65"
+
+stepcmd .byt $4d, $2d, $57, $07, $1c, 1, $20
+acrcmd  .byt $4d, $2d, $57, $0b, $1c, 1, $40
+
+; --- VIA2 port A without input latch (ACR $1C0B = $40 instead of $41 of the DOS).
+; With the latch $1C01 holds the first byte after the last read of $1C01; n3drv and
+; w3drv read only every 2nd/3rd byte or after pauses and would get an old byte
+; (real drives, and VICE with exact latch emulation). Without the latch the port is
+; transparent; the DOS reads every byte and sees no difference.
+acroff  jsr chk15
+        ldy #0
+ac1     lda acrcmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne ac1
+        jmp CLRCHN
+mapcmd  .byt $4d, $2d, $57, $fb, $05, 5
+jobtrk  .byt $4d, $2d, $57, $0a, $00, 2, 1, 0
+jobcmd  .byt $4d, $2d, $57, $02, $00, 1, $e0
+
+; --- Start job 2 ($0500), A = track for $0A. First the track, then the job code in
+; a separate M-W - the job must never start with the track of the previous job
+; (with both in one M-W the write part got the track of the last read job and the
+; drive started without a parameter block).
+; --- Probe track 36 (drive/p36.a65) - C = 1 if there are headers with track 36
+; (40 track disk, e.g. TransWarp). The DOS moves the head there by job.
+p36     lda #<p36bin
+        sta src+1
+        lda #>p36bin
+        sta src+2
+        lda #$05
+        sta dsth
+        jsr mwone
+        lda #36
+        jsr jobstart
+        lda JIFFY               ; job done? (at most ~4 s)
+        sta pjt
+pp1     lda #$02
+        ldx #$00
+        jsr mrd
+        bpl pp2
+        lda JIFFY
+        sec
+        sbc pjt
+        cmp #240
+        bcc pp1
+        clc                     ; timeout - treat as 35 tracks
+        rts
+pp2     lda #$ff
+        ldx #$05
+        jsr mrd                 ; hit
+        cmp #2                  ; C = at least 2 headers with track 36
+        rts
+; M-R of one byte - A/X = address lo/hi -> A (N after the value)
+mrd     sta mrcmd+3
+        stx mrcmd+4
+        jsr chk15
+        ldy #0
+mrd1    lda mrcmd,y
+        jsr CHROUT
+        iny
+        cpy #6
+        bne mrd1
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        jsr CHRIN
+        pha
+        jsr CLRCHN
+        pla
+        rts
+mrcmd   .byt $4d, $2d, $52, 0, 0, 1
+pjt     .byt 0
+
+jobstart sta jobtrk+6
+        jsr chk15
+        ldy #0
+js1     lda jobtrk,y
+        jsr CHROUT
+        iny
+        cpy #8
+        bne js1
+        jsr CLRCHN
+        jsr chk15
+        ldy #0
+js2     lda jobcmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne js2
+        jmp CLRCHN
+
+off     .byt 0
+pg      .byt 0
+dsth    .byt 0
+srclo   .byt <tabbin, <(tabbin+256), <drvbin, <(tabbin+512), <(tabbin+768)
+srchi   .byt >tabbin, >(tabbin+256), >drvbin, >(tabbin+512), >(tabbin+768)
+dsthi   .byt $03, $04, $05, $06, $07
+#include "cnt.inc"
+
+        .dsb (256-(*&255))&255, 0
+; full pages - read at 13, 24, 35, 46 cycles after the mark is detected
+rxa
+wa      bit PA2
+        bpl wa
+        nop
+        nop
+        bit $00
+        lda PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        eor #K
+        sta (bp),y
+        iny
+        bne wa
+        inc bp+1                ; page crossing - ends at $80
+        bpl wa
+; rest of the last page - directly after it (nlo > 0 for all tracks)
+wb      bit PA2
+        bpl wb
+        nop
+        nop
+        bit $00
+        lda PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        lsr
+        lsr
+        bit $00
+        eor PA2
+        eor #K
+        sta (bp),y
+        iny
+cpyop   cpy #0
+        bne wb
+        rts
+
+#ifndef MESS
+#ifdef ZEIT
+msgt    .byt "RFDC-ZEIT (TIME PER TRACK, 10 MS)", 13, 13, 0
+#else
+msgt    .byt "RFDC - REU FAST DISK COPY ", STAMP, 13, 13, 0
+#endif
+#else
+msgt    .byt "RFDC-MESS-T3 (NO B, 3 BYTES PER MARK)", 13
+        .byt "LAST SECTOR OF EACH TRACK = MEASUREMENT", 13, 13, 0
+#endif
+msgx    .byt 13, "PRESS A KEY TO EXIT", 13, 0
+fdv     .byt 8
+wabort  .byt 0
+#ifdef IVFY
+msgq    .byt 13, "INSERT THE SOURCE DISK", 13, "I = WRITE AN IMAGE (SD OR REU)", 13, "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
+#else
+msgq    .byt 13, "INSERT THE SOURCE DISK", 13, "V = VERIFY, B = USED TRACKS ONLY", 13, "F = FORMAT (WITH THE SOURCE ID)", 13, "I = WRITE AN IMAGE (SD OR REU)", 13, "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
+#endif
+msgg    .byt 13, "NO IMAGE IN THE REU", 13, 0
+msgs    .byt "S = SAVE AS IMAGE ON SD", 13, 0
+imgflag .byt 0
+msgw    .byt 13, "DONE. PLEASE REMOVE THE DISK!", 13, 0
+msga    .byt 13, 18, "TARGET ABORTED", 146, " - THE DATA IS STILL", 13, "IN THE REU.", 13, 0
+msgn    .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13, "RUN/STOP = EXIT", 13, 0
+
+        .dsb (256-(*&255))&255, 0
+drvbin  .bin 0,0,"n3drv.bin"
+        .dsb 256-(*-drvbin),0
+p36bin  .bin 0,0,"p36.bin"         ; probe track 36 - whole page to $0500 (mwone)
+        .dsb 256-(*-p36bin), 0
+tabbin  .bin 0,1024,"tables.bin"
+#ifndef MESS
+w3bin   .bin 0,1466,"w3t.bin"       ; $0500-$07FF, $0300, $0400, $0146-$01FF (verify)
+        .dsb 1536-1466, 0       ; sendtab on a page boundary
+#else
+w3bin   .bin 0,1440,"w3mess.bin"      ; as the normal write code, with measuring code
+        .dsb 1536-1440, 0       ; sendtab must be on a page boundary (send loop)
+#endif
+st1     .bin 0,256,"sendtab.bin"
+st2     .bin 256,256,"sendtab.bin"
+st3     .bin 512,256,"sendtab.bin"
+st4     .bin 768,256,"sendtab.bin"
+progend
+kfmtblob .bin 0,0,"kfmt.bin"    ; copied to $8200 at start (then verify buffer)
+kfmtend
+VSRC    = (progend+255)&$ff00   ; verify buffer after the program (each up to $1E00)
+VDST    = VSRC+$1e00

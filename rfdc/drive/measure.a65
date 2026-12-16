@@ -1,0 +1,332 @@
+; RFDC - speed measurement (drive 1541/1541-II)
+;
+; M-W to $0300 (buffer 0/1), parameters to $0600, M-E $0300, result from $0601.
+; Sequence
+; head to the target half track ($0600, 72 = track 36, 73 = track 36.5)
+; write 3 revolutions $55, then exactly one sync mark (5 x $FF)
+; measure 6 revolutions sync to sync, in steps of 105 cycles
+; head back to the track where the DOS expects it ($22),
+; unless $0303 (bleib) is set
+; Result
+; $0601 erg   0 = measured, 1 = no sync / timeout
+; $0602 minb  shortest revolution as byte (steps - 1785), 0..255 = 320..280 rpm
+; $0603 maxb  longest revolution as byte
+; $0604 flag  bit 0 = a revolution below 1785 steps (> 320 rpm)
+; bit 1 = a revolution above 2040 steps (< 280 rpm)
+; $0610..$061b  the 6 revolutions as steps (lo, hi), for evaluation
+; Time of a revolution in cycles (1 MHz) = 105 * n + 14 * int(n / 256),
+; the sync is detected up to 11 cycles late, mean error about -0.5 step.
+
+DSKCNT  = $1c00
+DATA2   = $1c01
+DDRA2   = $1c03
+PCR2    = $1c0c
+DTRACK  = $22                   ; track according to the DOS
+MOTLED  = $01ba                 ; motor/LED at start (bits 2/3 of $1C00)
+
+ziel    = $0600
+erg     = $0601
+minb    = $0602
+maxb    = $0603
+flag    = $0604
+cur     = $0605                 ; current half track
+heim    = $0606                 ; half track to return to
+idx     = $0607
+ch      = $0608                 ; counter high
+tmp     = $0609
+pcralt  = $060a
+werte   = $0610
+
+OFFS    = 1785                  ; 320 rpm
+
+        * = $0300
+
+start   jmp st2
+bleib   .byt 0                  ; $0303 - 1 = leave the head on the measuring track, motor on
+                                ; (then drive/quickformat.a65 formats, half track in $0605)
+vonhs   .byt 0                  ; $0304 - half track of the head (own count; 0 = unknown, bump)
+st2     sei
+        lda $1800               ; DATA low = busy (the C64 polls the line)
+        ora #$02
+        sta $1800
+        lda PCR2                ; remember the PCR of the DOS, restored at the end
+        sta pcralt
+        lda #$ee                ; read, byte ready (SOE) on
+        sta PCR2
+        lda #0
+        sta erg
+        sta flag
+        lda vonhs               ; first call - remember motor/LED as left by the DOS
+        bne ml0                 ; ($01BA, also for quickformat.a65 - the DOS keeps the
+        lda DSKCNT              ; motor in $20 and would read without spin-up - error 21)
+        and #$0c
+        sta MOTLED
+ml0     lda DSKCNT              ; motor and LED on - first, as the stepper
+        ora #$0c                ; is powered only with the motor running
+        sta DSKCNT
+        ldx #60                 ; let it spin up about 300 ms
+mo1     jsr ms5
+        dex
+        bne mo1
+        lda vonhs               ; head position given (second try)?
+        beq vh0
+        sta cur
+        sta heim
+        jmp pos
+vh0                             ; no own head position - bump, the position of the
+                                ; DOS ($22) is not trusted
+bump    lda DSKCNT              ; as the DOS ($F37C) - phase 0, then a multiple
+        and #$fc                ; of 4 half steps outwards - then the
+        sta DSKCNT              ; phase fits track 1 (phase 0)
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        lda #88
+        sta tmp
+bu1     jsr stepab
+        dec tmp
+        bne bu1
+        lda #2                  ; only now - stepab counts cur down as well
+        sta cur
+        sta heim
+        lda #1
+        sta DTRACK
+
+pos     lda ziel
+        jsr fahre
+        lda DSKCNT              ; zone 0 (track 31 and up)
+        and #$9f
+        sta DSKCNT
+
+; --- write - 75 * 256 bytes $55 (3 revolutions), then 5 x $ff
+        lda #$ce                ; CB2 low = write, SOE on
+        sta PCR2
+        lda #$ff
+        sta DDRA2
+        lda #$55
+        ldx #75
+        ldy #0
+        clv
+wr1     bvc wr1
+        clv
+        sta DATA2
+        dey
+        bne wr1
+        dex
+        bne wr1
+        lda #$ff
+        ldx #5
+wr2     bvc wr2
+        clv
+        sta DATA2
+        dex
+        bne wr2
+wr3     bvc wr3                 ; shift out the last bytes
+        clv
+wr4     bvc wr4
+        clv
+        lda #$ee                ; read
+        sta PCR2
+        lda #0
+        sta DDRA2
+
+; --- reference - first outside a sync, then the start of a sync
+        ldy #0
+        sty ch
+        jsr phasea
+        bcs fehl
+        ldy #0
+        sty ch
+        jsr phaseb
+        bcs fehl
+
+        lda #0
+        sta idx
+ml      ldy #0                  ; measure a revolution
+        sty ch
+        jsr ueber               ; skip the sync itself (2 steps)
+        jsr phaseb
+        bcs fehl
+        ldx idx
+        tya
+        sta werte,x
+        lda ch
+        sta werte+1,x
+        inx
+        inx
+        stx idx
+        cpx #12
+        bne ml
+
+        jsr auswert
+        jmp ende
+
+fehl    lda #1
+        sta erg
+
+ende    lda bleib
+        bne en9
+        lda heim                ; back, motor and LED as found
+        jsr fahre
+        lda DSKCNT
+        and #$f3
+        ora MOTLED
+        sta DSKCNT
+en9     lda pcralt
+        sta PCR2
+        lda $1800               ; DATA released = done
+        and #$fd
+        sta $1800
+        cli
+        rts
+
+; --- wait until there is no sync (cycles do not matter), time limit 12 * 256 steps
+phasea  ldx #9
+pa1     bit DSKCNT
+        bmi pa9
+        dex
+        bne pa1
+        iny
+        bne phasea
+        inc ch
+        lda ch
+        cmp #12
+        bcc phasea
+        sec
+        rts
+pa9     clc
+        rts
+
+; --- count steps of 105 cycles until the sync starts (Y = lo, ch = hi)
+; step 2 + 8*11 + 10 + 2 + 3 = 105, 14 cycles more on a carry of Y
+phaseb  ldx #9                  ; 2
+pb1     bit DSKCNT              ; 4
+        bpl pb9                 ; 2
+        dex                     ; 2
+        bne pb1                 ; 3 / 2
+        iny                     ; 2
+        bne phaseb              ; 3
+        inc ch                  ; 6
+        lda ch                  ; 4
+        cmp #12                 ; 2
+        bcc phaseb              ; 3
+        sec
+        rts
+pb9     clc
+        rts
+
+; --- skip the sync - count 2 steps (210 cycles), a sync lasts 160 us
+ueber   ldx #40                 ; 2 + 40*5 - 1 = 201
+ue1     dex
+        bne ue1
+        nop                     ; rest up to 210 (jsr/rts included)
+        ldy #2
+        rts
+
+; --- find the shortest/longest revolution and store it as byte
+auswert ldx #0
+        stx tmp                 ; index minimum
+        stx idx                 ; index maximum
+        ldx #2
+aw1     ldy tmp                 ; werte(x) < werte(min)?
+        lda werte,x
+        cmp werte,y
+        lda werte+1,x
+        sbc werte+1,y
+        bcs aw2
+        stx tmp
+aw2     ldy idx                 ; werte(x) >= werte(max)?
+        lda werte,x
+        cmp werte,y
+        lda werte+1,x
+        sbc werte+1,y
+        bcc aw3
+        stx idx
+aw3     inx
+        inx
+        cpx #12
+        bne aw1
+        ldx tmp
+        jsr inbyte
+        sta minb
+        ldx idx
+        jsr inbyte
+        sta maxb
+        rts
+
+; --- werte(x) - OFFS as byte, set the flag outside 0..255
+inbyte  sec
+        lda werte,x
+        sbc #<OFFS
+        sta tmp
+        lda werte+1,x
+        sbc #>OFFS
+        bcc ib1                 ; less than OFFS
+        bne ib2                 ; 256 and more
+        lda tmp
+        rts
+ib1     lda flag
+        ora #1
+        sta flag
+        lda #0
+        rts
+ib2     lda flag
+        ora #2
+        sta flag
+        lda #255
+        rts
+
+; --- move the head to half track A
+fahre   sta tmp
+fa1     lda cur
+        cmp tmp
+        beq fa9
+        bcc fa2
+        jsr stepab
+        jmp fa1
+fa2     jsr stepauf
+        jmp fa1
+fa9     ldx #4                  ; settle 20 ms
+fa8     jsr ms5
+        dex
+        bne fa8
+        rts
+
+stepauf inc cur
+        lda DSKCNT
+        tay
+        iny
+        jmp step
+stepab  dec cur
+        lda DSKCNT
+        tay
+        dey
+step    tya
+        and #3
+        sta ztmp
+        lda DSKCNT
+        and #$fc
+        ora ztmp
+        sta DSKCNT
+        txa
+        pha
+        jsr ms5                 ; about 5 ms per half step
+        pla
+        tax
+        rts
+
+ms5     ldy #0                  ; 256 * 20 cycles = 5.1 ms
+m51     nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        dey
+        bne m51
+        rts
+
+ztmp    .byt 0

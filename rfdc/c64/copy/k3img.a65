@@ -1,0 +1,486 @@
+; k3img.a65 - capture in the REU and image (G64) - part of the copier
+;
+; The capture lies from $60000 (track t at $60000 + t*$2000, layout as the read code),
+; the verify capture from $B0000. Copies are always made directly from the capture,
+; which works with any REU.
+;
+; Info block at $5FF00 (512K REU $7FF00, 49 bytes) - "RFDC", 2, ID1, ID2, tracks (35/40), used[0..40].
+; With it a saved and restored REU can be written with key I.
+; Tracks 36-40 lie up to $B1FFF.
+;
+; With a KFF2 the ARM converts - R-G (after reading) capture -> G64 from REU 0, which the
+; KFF2 saves with "save REU?" (as D64 if lossless); R-A (key I) G64 -> capture
+; and info block.
+
+CAPB    = 0                     ; selection for radr - capture
+VERB    = 1                     ; verify capture
+
+; --- info block to the REU
+infow   jsr KGETID
+        sta ibuf+5
+        stx ibuf+6
+        lda ntr
+        sta ibuf+7
+        ldx #40
+iw1     lda #0                  ; tracks after ntr - not in the capture
+        cpx etr
+        bcs iw2
+        lda used,x
+iw2     sta ibuf+8,x
+        dex
+        bpl iw1
+        lda #$90
+        bne idma
+; --- info block from the REU -> used[], gid1/gid2. C = 1 if there is none
+infor   lda #$91
+        jsr idma
+        ldx #4
+ir1     lda ibuf,x
+        cmp imagic,x
+        bne ir9
+        dex
+        bpl ir1
+        lda ibuf+5
+        sta gid1
+        lda ibuf+6
+        sta gid2
+        lda ibuf+7              ; tracks - only 35 or 40
+        cmp #40
+        beq ir3
+        lda #35
+ir3     sta ntr
+        sta etr
+        inc etr
+        ldx #40
+ir2     lda ibuf+8,x
+        sta used,x
+        dex
+        bpl ir2
+        clc
+        rts
+ir9     sec
+        rts
+idma    pha
+        lda #<ibuf
+        sta REU+2
+        lda #>ibuf
+        sta REU+3
+        lda #$00
+        sta REU+4
+        lda #$ff
+        sta REU+5
+        lda ibank               ; $5FF00 (1 MB) or $7FF00 (512K)
+        sta REU+6
+        lda #49
+        sta REU+7
+        lda #0
+        sta REU+8
+        sta REU+10
+        pla
+        sta REU+1
+        rts
+
+imagic  .byt "RFDC", 2
+ibuf    .byt "RFDC", 2, 0, 0, 35
+        .dsb 41, 0
+gid1    .byt 0
+gid2    .byt 0
+
+; =====================================================================================
+; Write job from the KFF2 menu (SHIFT+RETURN on .D64/.G64, "Write to disk")
+; The firmware has loaded the image, converted it to the capture (R-A) and left the
+; job at $5FF40 - "AUTO", drive, length of the name, name. RFDC only asks for the
+; target disk (F fast, V with verify, A abort), writes, shows the result and returns
+; to the KFF2 menu with R-M.
+
+jobrd   lda #$91                ; get the job
+        jsr jdma
+        ldx #3
+jr1     lda jbuf,x
+        cmp jmagic,x
+        bne jr9
+        dex
+        bpl jr1
+        lda jbuf+4
+        sta jdrv
+        lda #1
+        sta autom
+        lda #0                  ; clear it at once - a later start asks normally again
+        sta jbuf
+        sta jbuf+1
+        sta jbuf+2
+        sta jbuf+3
+        lda #$90
+        jmp jdma
+jr9     lda #0
+        sta autom
+        rts
+jdma    pha
+        lda #<jbuf
+        sta REU+2
+        lda #>jbuf
+        sta REU+3
+        lda #$40
+        sta REU+4
+        lda #$ff
+        sta REU+5
+        lda #$05
+        sta REU+6
+        lda #48
+        sta REU+7
+        lda #0
+        sta REU+8
+        sta REU+10
+        pla
+        sta REU+1
+        rts
+
+auto    jsr lesbar
+        jsr prt0
+        .byt 13, "WRITE IMAGE ", 0
+        ldx #0
+au1     cpx jbuf+5
+        beq au2
+        lda jbuf+6,x
+        jsr CHROUT
+        inx
+        bne au1
+au2     jsr prt0
+        .byt 13, "TO THE DISK IN DRIVE ", 0
+        lda jdrv
+        jsr pzahl
+        jsr prt0
+        .byt 13, 13, "INSERT THE TARGET DISK", 13
+#ifdef IVFY
+        .byt "RETURN = WRITE (FORMAT, VERIFY)", 13
+#else
+        .byt "F = WRITE (FAST, NO VERIFY)", 13
+        .byt "V = WRITE AND VERIFY", 13
+#endif
+        .byt "A = ABORT", 13, 0
+        lda #0
+        sta $c6
+au3     jsr GETIN
+        beq au3
+        and #$7f
+        cmp #$03                ; RUN/STOP as A
+        beq au9
+        cmp #"A"
+        beq au9
+#ifdef IVFY
+        ldx #1
+        cmp #13
+        bne au3
+au4     stx vflag
+        lda #0
+        sta bflag
+        stx eflag               ; always format and check
+#else
+        ldx #0
+        cmp #"F"
+        beq au4
+        inx
+        cmp #"V"
+        bne au3
+au4     stx vflag
+        lda #0
+        sta bflag
+        sta eflag
+#endif
+        lda #1
+        sta imgflag
+        lda #$80                ; target is inserted - KZIEL does not ask the first time
+        sta autoz
+        cli
+        jmp pskip
+au9     jmp fdone
+
+; --- print the text after the jsr (0-terminated)
+prt0    pla
+        sta $fb
+        pla
+        sta $fc
+jp1     inc $fb
+        bne jp2
+        inc $fc
+jp2     ldy #0
+        lda ($fb),y
+        beq jp3
+        jsr CHROUT
+        jmp jp1
+jp3     lda $fc
+        pha
+        lda $fb
+        pha
+        rts
+; --- print the number 0-99 in A
+pzahl   ldx #"0"-1
+pz1     inx
+        sec
+        sbc #10
+        bcs pz1
+        adc #10+"0"
+        pha
+        txa
+        cmp #"0"
+        beq pz2
+        jsr CHROUT
+pz2     pla
+        jmp CHROUT
+
+jmagic  .byt "AUTO"
+jbuf    .dsb 48, 0
+jdrv    .byt 8
+autom   .byt 0
+autoz   .byt 0
+
+; =====================================================================================
+; Time per step - as the format part (uhran/zeit) with CIA 2 - timer A divides the
+; clock to 10 ms, timer B counts its underflows. Keeps running while the Kernal blocks
+; interrupts on the serial bus (the jiffy clock stops then). The format part resets
+; the clock in KZIEL, so every step is measured from tstart.
+
+tstart  lda #<9852              ; PAL 985 248 Hz
+        ldx #>9852
+        ldy $02a6
+        bne ts1
+        lda #<10227             ; NTSC 1 022 727 Hz
+        ldx #>10227
+ts1     sta $dd04
+        stx $dd05
+        lda #$ff
+        sta $dd06
+        sta $dd07
+        lda #$11                ; load timer A, continuous
+        sta $dd0e
+        lda #$51                ; timer B counts underflows of A, load, start
+        sta $dd0f
+        rts
+
+; --- " x.y S" - time since tstart (hundredths = $FFFF - timer B)
+tprint  lda $dd07
+        ldx $dd06
+        cmp $dd07
+        bne tprint
+        eor #$ff
+        sta tw+1
+        txa
+        eor #$ff
+        sta tw
+        jsr tdiv10              ; tenths
+        jsr tdiv10              ; seconds, remainder = tenths
+        lda tr
+        pha
+        lda #" "
+        jsr CHROUT
+        ldy #0                  ; seconds as decimal (up to 655)
+tp1     jsr tdiv10
+        lda tr
+        pha
+        iny
+        lda tw
+        ora tw+1
+        bne tp1
+tp2     pla
+        ora #"0"
+        jsr CHROUT
+        dey
+        bne tp2
+        lda #"."
+        jsr CHROUT
+        pla
+        ora #"0"
+        jsr CHROUT
+        lda #" "
+        jsr CHROUT
+        lda #"S"
+        jmp CHROUT
+; --- tw = tw / 10, tr = remainder
+tdiv10  lda #0
+        sta tr
+        ldx #16
+td1     asl tw
+        rol tw+1
+        rol tr
+        lda tr
+        sec
+        sbc #10
+        bcc td2
+        sta tr
+        inc tw
+td2     dex
+        bne td1
+        rts
+tw      .byt 0, 0
+tr      .byt 0
+
+; =====================================================================================
+; REU layout - chosen at start by the size of the REU
+; 1 MB and more (also KFF2) - capture $60000 + track*$2000, verify $B0000 + track*$2000,
+; info block $5FF00 (fits g64conv in the KFF2)
+; 512K (1750)              - capture packed from $00000 (track by track, length nlo/npages,
+; 40 tracks up to $3ECFF), verify from $3ED00 (up to $76AC4),
+; info block $7FF00
+; smaller                  - not possible, C = 1
+; radr - X = track, A = CAPB/VERB -> REU address in REU+4..6 (Y unchanged)
+
+lay     jsr rgr
+        bcs lyx
+        bne lyp                  ; Z = 0 - 512K
+        ldx #0
+lyb1     txa
+        asl
+        asl
+        asl
+        asl
+        asl
+        sta lytm,x
+        sta lyvm,x
+        txa
+        lsr
+        lsr
+        lsr
+        clc
+        adc #6
+        sta lyth,x
+        adc #5
+        sta lyvh,x
+        lda #0
+        sta lytl,x
+        sta lyvl,x
+        inx
+        cpx #41
+        bne lyb1
+        lda #5
+        sta ibank
+        clc
+lyx     rts
+lyp      lda #0
+        sta lys
+        sta lys+1
+        sta lys+2
+        ldx #1
+lyp1     clc
+        lda lys
+        sta lytl,x
+        adc #$00
+        sta lyvl,x
+        lda lys+1
+        sta lytm,x
+        adc #$ed
+        sta lyvm,x
+        lda lys+2
+        sta lyth,x
+        adc #$03
+        sta lyvh,x
+        clc
+        lda lys
+        adc nlo,x
+        sta lys
+        lda lys+1
+        adc npages,x
+        sta lys+1
+        lda lys+2
+        adc #0
+        sta lys+2
+        inx
+        cpx #41
+        bne lyp1
+        lda #7
+        sta ibank
+        clc
+        rts
+
+radr    cmp #CAPB
+        bne rad1
+        lda lytl,x
+        sta REU+4
+        lda lytm,x
+        sta REU+5
+        lda lyth,x
+        sta REU+6
+        rts
+rad1     lda lyvl,x
+        sta REU+4
+        lda lyvm,x
+        sta REU+5
+        lda lyvh,x
+        sta REU+6
+        rts
+
+; --- REU size - probe bytes in bank 8, 4, 0 (in this order, originals restored)
+; Bank 4 must keep its byte (else mirrored or no memory - below 512K).
+; Bank 8 with its own byte - 1 MB and more; mirrored or empty - 512K.
+; -> C = 1 smaller than 512K; else Z = 1 (1 MB and more) or Z = 0 (512K)
+rgr     ldx #8
+rgr1    jsr rfetch              ; originals - bank 8, 4, 0
+        sta rgo,x
+        lda rgpat,x             ; probe byte
+        jsr rstash
+        txa
+        sec
+        sbc #4
+        tax
+        bcs rgr1
+        ldx #4
+        jsr rfetch
+        sta rgw+4
+        ldx #8
+        jsr rfetch
+        sta rgw+8
+        ldx #8                  ; restore - bank 0 last (it wins when mirrored)
+rgr2    lda rgo,x
+        jsr rstash
+        txa
+        sec
+        sbc #4
+        tax
+        bcs rgr2
+        lda rgw+4
+        cmp rgpat+4
+        bne rgrx
+        lda rgw+8
+        eor rgpat+8             ; 0 - own byte (1 MB), else 512K
+        cmp #1                  ; Z = 1 - 1 MB ... A = 0 -> C = 0; A <> 0 -> C = 1
+        lda #0
+        rol                     ; A = 0 (1 MB) or 1 (512K), C = 0
+        cmp #0                  ; Z = 1 - 1 MB
+        clc
+        rts
+rgrx    sec
+        rts
+rgpat   .byt $a5, 0, 0, 0, $c3, 0, 0, 0, $5a
+rfetch  lda #$91
+        jsr rdm
+        lda rgb
+        rts
+rstash  sta rgb
+        lda #$90
+rdm     pha
+        lda #<rgb
+        sta REU+2
+        lda #>rgb
+        sta REU+3
+        lda #0
+        sta REU+4
+        sta REU+5
+        sta REU+8
+        sta REU+10
+        stx REU+6
+        lda #1
+        sta REU+7
+        pla
+        sta REU+1
+        rts
+
+ibank   .byt 5
+lys     .dsb 3, 0
+rgb     .byt 0
+rgo     .dsb 9, 0
+rgw     .dsb 9, 0
+lytl      .dsb 41, 0
+lytm      .dsb 41, 0
+lyth      .dsb 41, 0
+lyvl      .dsb 41, 0
+lyvm      .dsb 41, 0
+lyvh      .dsb 41, 0

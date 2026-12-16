@@ -1,0 +1,537 @@
+; k3fmt.a65 - format - capacity per zone, decision, parameter block
+
+; Capacity per zone from the revolution time E = 7*27002 + (27000 - count)
+; C = E / byte time (26/28/30/32), R = C - 6 - S*352, g = R / S, rest = R - S*g
+captab  sec                     ; E (24 bit) in ce
+        lda #<27000
+        sbc mk+1
+        sta ce
+        lda #>27000
+        sbc mk
+        sta ce+1
+        lda #0
+        sta ce+2
+        clc
+        lda ce
+        adc #<(7*27002)
+        sta ce
+        lda ce+1
+        adc #>(7*27002)
+        sta ce+1
+        lda ce+2
+        adc #$02                ; 7*27002 = $02e256
+        sta ce+2
+        lda ce                  ; keep E for the choice of the interleave
+        sta eE
+        lda ce+1
+        sta eE+1
+        lda ce+2
+        sta eE+2
+        lda mk+2                ; byte time - T = 256 bytes zone 0, 0 -> nominal 6656
+        ora mk+3
+        bne cb0
+        lda #>6656
+        sta mk+3
+cb0     sec                     ; the measuring loop counts 6 cycles too many (dey/bne, T2 start)
+        lda mk+2
+        sbc #6
+        sta mk+2
+        lda mk+3
+        sbc #0
+        sta mk+3
+        lda #0                  ; C0 = E*256 / T (bytes per revolution in zone 0)
+        sta nq
+        sta rq
+        sta rq+1
+        sta rq+2
+        lda ce
+        sta nq+1
+        lda ce+1
+        sta nq+2
+        lda ce+2
+        sta nq+3
+        lda mk+2
+        sta dvs
+        lda mk+3
+        sta dvs+1
+        jsr div32
+        lda #0                  ; ce = C0*26 (for C = C0*26 / byte time)
+        sta ce
+        sta ce+1
+        sta ce+2
+        ldx #26
+cb3     clc
+        lda ce
+        adc nq
+        sta ce
+        lda ce+1
+        adc nq+1
+        sta ce+1
+        lda ce+2
+        adc #0
+        sta ce+2
+        dex
+        bne cb3
+        ldx #3
+ct1     stx cz
+        lda ce                  ; copy the dividend
+        sta dv
+        lda ce+1
+        sta dv+1
+        lda ce+2
+        sta dv+2
+        lda bytet,x
+        jsr div24               ; dv = C0*26 / byte time (16 bit is enough)
+        ldx cz
+        lda dv                  ; C per zone for the choice of the interleave
+        sta czl,x
+        lda dv+1
+        sta czh,x
+        sec                     ; R = C - 26 (lead-in 20 + reserve) - S*352
+        lda dv
+        sbc #26
+        sta dv
+        lda dv+1
+        sbc #0
+        sta dv+1
+        sec
+        lda dv
+        sbc s352lo,x
+        sta dv
+        lda dv+1
+        sbc s352hi,x
+        sta dv+1
+        bcs ct2
+        lda #0                  ; not enough room
+        sta dv
+        sta dv+1
+ct2     lda zsec,x              ; g = R / S, rest = R - S*g
+        sta dd
+        lda #0
+        sta gq
+ct3     lda dv+1
+        bne ct4
+        lda dv
+        cmp dd
+        bcc ct5
+ct4     sec
+        lda dv
+        sbc dd
+        sta dv
+        lda dv+1
+        sbc #0
+        sta dv+1
+        inc gq
+        jmp ct3
+ct5     ldx cz
+        lda gq
+        sta gz,x
+        clc                     ; rest + 10 - runs into the lead-in
+        lda dv
+        adc #10
+        sta tlz,x
+        lda #0
+        adc #0
+        sta thz,x
+        dex
+        bmi ct9
+        jmp ct1
+ct9     rts
+
+; dv (24 bit) / A (8 bit) -> dv
+div24   sta dd
+        lda #0
+        ldx #24
+dv1     asl dv
+        rol dv+1
+        rol dv+2
+        rol
+        cmp dd
+        bcc dv2
+        sbc dd
+        inc dv
+dv2     dex
+        bne dv1
+        rts
+
+; track 1 - no header or another ID -> format (all tracks)
+fdecide lda ffrc                ; format requested (F, other ID, unformatted)
+        bne fd9
+        lda hrx                 ; no header -> format
+        cmp #$ff
+        beq fd9
+        lda eflag               ; formatted - keep the headers, unless exact is requested
+        bne fdx
+        rts
+fdx
+        lda wst                 ; ID of the source from pair 0 - byte 5 (ph2 q1), 6 (ph0 q2), 7 (ph1 q2)
+        sta wblk
+        jsr blkcnt
+        lda #2
+        jsr blkadr
+        ldy #1
+        lda (wt0),y
+        cmp hrx+2
+        bne fd9
+        lda #0
+        jsr blkadr
+        ldy #2
+        lda (wt0),y
+        cmp hrx+3
+        bne fd9
+        lda #1
+        jsr blkadr
+        ldy #2
+        lda (wt0),y
+        and #$f0
+        cmp hrx+4
+        bne fd9
+        rts
+fd9     lda #1
+        sta fmode
+        rts
+
+; track 1 without formatting - block with bit 7 = 0
+fnone   lda #0
+        sta pbuf
+        jmp fsnd
+
+; build and send the parameter block - $80, g, rest lo/hi, headers in sector order
+fsend   inc fcnt
+        jsr mksp
+        jmp fs1x
+; sector number per pair from the header keys -> secpair (pair for sector s)
+mksp    ldx #0                  ; sector number per pair -> secpair
+fs1     lda wkey3,x
+        asl                     ; C = bit 7 of byte 3
+        lda wkey2,x
+        rol                     ; high quintet = byte2&$0f << 1 | bit7
+        tay
+        lda gcrinv,y
+        asl
+        asl
+        asl
+        asl
+        sta kb
+        lda wkey3,x
+        lsr
+        lsr
+        and #$1f
+        tay
+        lda gcrinv,y
+        ora kb
+        tay
+        sta pairsec,x           ; and the other way round - sector per pair
+        txa
+        sta secpair,y
+        inx
+        cpx wsec
+        bne fs1
+        rts
+fs1x    lda #$80
+        sta pbuf
+        ldx wzone
+        lda gz,x
+        sta pbuf+1
+        lda tlz,x
+        sta pbuf+2
+        lda thz,x
+        sta pbuf+3
+        lda #4                  ; headers in sector order from pbuf+4
+        sta fpo
+        lda #0
+        sta fsc
+fs2     ldx fsc
+        lda secpair,x
+        asl
+        ora wst
+        sta wblk
+        jsr blkcnt
+        ldx #0
+fs3     stx fbi                 ; byte i - phase i mod 3, q i div 3
+        lda fbph,x
+        jsr blkadr
+        ldx fbi
+        ldy fbq,x
+        lda (wt0),y
+        ldy fpo
+        sta pbuf,y
+        inc fpo
+        inx
+        cpx #10
+        bne fs3
+        inc fsc
+        lda fsc
+        cmp wsec
+        bne fs2
+fsnd    lda ntrk                ; next track (only for "format only")
+        sta pbuf+214
+        jsr scroff              ; screen off (track 1)
+wf3     bit PA2                 ; ready
+        bvc wf3
+        ldy #0                  ; 72 marks with 3 bytes, mark k = pbuf[k], [72+k], [144+k]
+        ldx pbuf                ; (the drive stores them in stripes - linear again there)
+        lda pbuf+72
+        sta tb
+        lda pbuf+144
+        sta tc
+fs4
+#include "k3mark3.a65"
+        iny                     ; +146
+        ldx pbuf,y
+        nop
+        lda #$27
+        sta PA2                 ; end +158
+        lda pbuf+72,y
+        sta tb
+        lda pbuf+144,y
+        sta tc
+        cpy #72
+        beq fs7
+        jmp fs4
+fs7
+fs8     bit PA2                 ; busy
+        bvs fs8
+        rts
+
+bytet   .byt 26, 28, 30, 32     ; index wzone - 0 = tracks 1-17 (21 sectors)
+
+gcrinv  .byt 0,0,0,0,0,0,0,0,0,8,0,1,0,12,4,5,0,0,2,3,0,15,6,7,0,9,10,11,0,13,14,0
+s352lo  .byt <(21*352), <(19*352), <(18*352), <(17*352)
+s352hi  .byt >(21*352), >(19*352), >(18*352), >(17*352)
+fbph    .byt 0,1,2,0,1,2,0,1,2,0
+fbq     .byt 0,0,0,1,1,1,2,2,2,3
+mk      .byt 0, 0, 0, 0, 0       ; revolution hi/lo, 256 bytes lo/hi, kd
+nq      .byt 0, 0, 0, 0
+rq      .byt 0, 0, 0
+hrx     .byt 0, 0, 0, 0, 0, 0     ; 5 header bytes, on track 1 + sync byte
+ce      .byt 0, 0, 0
+cz      .byt 0
+dv      .byt 0, 0, 0
+dd      .byt 0
+gq      .byt 0
+gz      .byt 0, 0, 0, 0
+tlz     .byt 0, 0, 0, 0
+thz     .byt 0, 0, 0, 0
+secpair .dsb 21, 0
+pairsec .dsb 21, 0
+fpo     .byt 0
+fsy     .byt 0                  ; reported track (sync)
+tb      .byt 0                  ; byte B of the mark (absolute - 4 cycles)
+tc      .byt 0                  ; byte C of the mark (absolute - 4 cycles)
+fcnt    .byt 0
+fsc     .byt 0
+fbi     .byt 0
+pbuf    = $6000
+
+; drive constant kd (mk+4) into the send tables - st[b] <-> st[b ^ kd]
+; for further copies undo the old swap first (the same swap again)
+kdfix   lda kdcur
+        jsr kswap
+        lda mk+4
+        sta kdcur
+kswap   sta kq
+        ldx #0
+kf1     txa
+        eor kq
+        sta kc
+        cpx kc
+        bcs kf9                 ; swap only b < b^kd (kd = 0 - never)
+        ldy kc
+        lda st1,x
+        pha
+        lda st1,y
+        sta st1,x
+        pla
+        sta st1,y
+        lda st2,x
+        pha
+        lda st2,y
+        sta st2,x
+        pla
+        sta st2,y
+        lda st3,x
+        pha
+        lda st3,y
+        sta st3,x
+        pla
+        sta st3,y
+        lda st4,x
+        pha
+        lda st4,y
+        sta st4,x
+        pla
+        sta st4,y
+kf9     inx
+        bne kf1
+        rts
+kc      .byt 0
+kq      .byt 0
+kdcur   .byt 0
+eflag   .byt 0
+ffrc    .byt 0                  ; 1 = format in the write job (from KZIEL)
+
+; nq (32 bit) / dvs (16 bit) -> nq, remainder in rq
+div32   lda #0
+        sta rq
+        sta rq+1
+        sta rq+2
+        ldx #32
+d3a     asl nq
+        rol nq+1
+        rol nq+2
+        rol nq+3
+        rol rq
+        rol rq+1
+        rol rq+2
+        sec
+        lda rq
+        sbc dvs
+        tay
+        lda rq+1
+        sbc dvs+1
+        sta dd
+        lda rq+2
+        sbc #0
+        bcc d3b
+        sta rq+2
+        lda dd
+        sta rq+1
+        sty rq
+        inc nq
+d3b     dex
+        bne d3a
+        rts
+
+; Interleave per zone 2/3 by speed - window W = 3E/S - 346*E/C (microseconds)
+; must be at least 22400 for interleave 3 (block ~21.6 ms + write + reserve).
+; With 3 bytes per mark (block 20.6 ms) zone 1 (tracks 18-24) too, limit 21300. Measured
+; on a real drive at 300 rpm - reserve 0.9-1.6 ms, W = 21870 (limit = about 0.35 ms reserve).
+ILMIN   = 21300
+ilsel
+        lda #<ord19
+        sta zordlo+1
+        lda #>ord19
+        sta zordhi+1
+        lda #4
+        sta ilz+1
+        lda #<ord18             ; back to interleave 4 first (further copies)
+        sta zordlo+2
+        lda #>ord18
+        sta zordhi+2
+        lda #<ord17
+        sta zordlo+3
+        lda #>ord17
+        sta zordhi+3
+        lda #4
+        sta ilz+2
+        sta ilz+3
+        ldx #1
+il1     stx cz
+        lda eE                  ; 3E / S
+        asl
+        sta dv
+        lda eE+1
+        rol
+        sta dv+1
+        lda eE+2
+        rol
+        sta dv+2
+        clc
+        lda dv
+        adc eE
+        sta dv
+        lda dv+1
+        adc eE+1
+        sta dv+1
+        lda dv+2
+        adc eE+2
+        sta dv+2
+        lda zsec,x
+        jsr div24
+        lda dv
+        sta aw
+        lda dv+1
+        sta aw+1
+        lda #0                  ; nq = 346 * E (173 times 2E)
+        sta nq
+        sta nq+1
+        sta nq+2
+        sta nq+3
+        ldy #173
+il2     clc
+        lda nq
+        adc eE
+        sta nq
+        lda nq+1
+        adc eE+1
+        sta nq+1
+        lda nq+2
+        adc eE+2
+        sta nq+2
+        lda nq+3
+        adc #0
+        sta nq+3
+        clc
+        lda nq
+        adc eE
+        sta nq
+        lda nq+1
+        adc eE+1
+        sta nq+1
+        lda nq+2
+        adc eE+2
+        sta nq+2
+        lda nq+3
+        adc #0
+        sta nq+3
+        dey
+        bne il2
+        ldx cz
+        lda czl,x
+        sta dvs
+        lda czh,x
+        sta dvs+1
+        jsr div32               ; nq = 346 * byte time
+        sec                     ; W = aw - nq
+        lda aw
+        sbc nq
+        sta aw
+        lda aw+1
+        sbc nq+1
+        sta aw+1
+        ldx cz
+        lda aw+1
+        cmp #>ILMIN
+        bcc il8
+        bne il3
+        lda aw
+        cmp #<ILMIN
+        bcc il8
+il3     lda i3lo-1,x            ; enough - interleave 3
+        sta zordlo,x
+        lda i3hi-1,x
+        sta zordhi,x
+        lda #3
+        sta ilz,x
+il8     lda aw                  ; keep the window (test)
+        sta wwl,x
+        lda aw+1
+        sta wwh,x
+        inx
+        cpx #4
+        beq il9
+        jmp il1
+il9
+        rts
+
+i3lo    .byt <ord19i3, <ord18i3, <ord17i3
+i3hi    .byt >ord19i3, >ord18i3, >ord17i3
+eE      .byt 0, 0, 0
+dvs     .byt 0, 0
+aw      .byt 0, 0
+czl     .byt 0, 0, 0, 0
+czh     .byt 0, 0, 0, 0
+ilz     .byt 4, 4, 4, 4         ; chosen interleave per zone (test)
+wwl     .byt 0, 0, 0, 0
+wwh     .byt 0, 0, 0, 0

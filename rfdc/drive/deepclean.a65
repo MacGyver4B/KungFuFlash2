@@ -1,0 +1,211 @@
+; RFDC - deep clean (drive 1541/1541-II)
+;
+; Erases half tracks - per half track without a break
+; 1 revolution $00 (no flux change, deep), 2 revolutions $CC, 1 revolution $55
+; (smooth, no sync). Density as zone 3 (tracks 1-17, most bytes per revolution) -
+; one revolution at 300 rpm is 7692 bytes. The patterns follow without a pause,
+; only the last one needs the full reserve - $00 31 pages (7936),
+; $CC 61 pages (15616, one revolution each down to about 290 rpm), $55 32 pages (8192,
+; down to about 281 rpm).
+; One call handles at most 2 half tracks (about 1.8 s), the C64 calls once per
+; track (time limit and progress as with the other modules).
+;
+; M-W to $0300, parameters to $0600, M-E $0300. DATA low while running.
+; Parameters
+; $0600 hs     first half track (2 = track 1, 84 = track 42)
+; $0601 anz    number of half tracks (1 or 2), ascending
+; $0602 erst   1 = first call - remember motor/LED ($01BA as drive/measure.a65),
+; bump (always)
+; $0603 letzt  1 = last call - then bump, then head to track 18
+; ($22 = 18), motor/LED as found. The bump is needed - near the inner stop
+; the head hits it at track 40-42 depending on the drive, the steps there are
+; lost and the counted position is wrong. After erasing there are no
+; headers to check the position.
+; Result
+; $0604 0 = done
+; The head position stays in cur between the calls (the code stays in the drive).
+
+DSKCNT  = $1c00
+DATA2   = $1c01
+DDRA2   = $1c03
+PCR2    = $1c0c
+DTRACK  = $22
+MOTLED  = $01ba
+
+hs      = $0600
+anz     = $0601
+erst    = $0602
+letzt   = $0603
+erg     = $0604
+cur     = $0605                 ; current half track
+tmp     = $0606
+pcralt  = $0607
+ztmp    = $0608
+pbyte   = $0609                 ; write pattern
+pseiten = $060a                 ; pages of 256 bytes
+
+        * = $0300
+
+start   sei
+        lda $1800               ; DATA low = busy
+        ora #$02
+        sta $1800
+        lda PCR2
+        sta pcralt
+        lda #$ee
+        sta PCR2
+        lda erst
+        beq dc1
+        lda DSKCNT              ; remember motor/LED as left by the DOS
+        and #$0c
+        sta MOTLED
+dc1     lda DSKCNT              ; motor and LED on (the stepper works only with the motor running)
+        ora #$0c
+        sta DSKCNT
+        lda erst
+        beq dc4
+        ldx #60                 ; let it spin up about 300 ms
+dc2     jsr ms5
+        dex
+        bne dc2
+        jsr bump                ; always bump - do not trust the position of the DOS ($22)
+        jmp dc4
+; --- bump - 88 half steps outwards, then half track 2 (track 1)
+bump    lda DSKCNT              ; as the DOS ($F37C) and drive/measure.a65 - phase 0, then 88
+        and #$fc                ; half steps outwards, then the phase fits track 1
+        sta DSKCNT
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        jsr ms5
+        lda #88
+        sta tmp
+bu1     jsr stepab
+        dec tmp
+        bne bu1
+        lda #2
+        sta cur
+        rts
+
+dc4     lda DSKCNT              ; zone 3 (highest density)
+        ora #$60
+        sta DSKCNT
+dc5     lda hs
+        jsr fahre
+        lda #$00                ; deep - no flux changes
+        ldx #31
+        jsr schreib
+        lda #$cc
+        ldx #61
+        jsr schreib
+        lda #$55                ; smooth, no sync
+        ldx #32
+        jsr schreib
+        jsr lesen
+        inc hs
+        dec anz
+        bne dc5
+
+        lda #0
+        sta erg
+        lda letzt
+        beq en9
+        jsr bump                ; known position - near the inner stop the head may have hit it
+        lda #36                 ; track 18, the DOS expects the head there
+        jsr fahre
+        lda #18
+        sta DTRACK
+        lda DSKCNT
+        and #$f3
+        ora MOTLED
+        sta DSKCNT
+en9     lda pcralt
+        sta PCR2
+        lda $1800               ; DATA released = done
+        and #$fd
+        sta $1800
+        cli
+        rts
+
+; --- write X pages of 256 bytes with A (write mode stays on)
+schreib sta pbyte
+        stx pseiten
+        lda #$ce                ; CB2 low = write
+        sta PCR2
+        lda #$ff
+        sta DDRA2
+        lda pbyte
+        ldy #0
+        clv
+sc1     bvc sc1
+        clv
+        sta DATA2
+        dey
+        bne sc1
+        dec pseiten
+        bne sc1
+        rts
+
+; --- back to read, shift out the last bytes
+lesen   bvc lesen
+        clv
+le1     bvc le1
+        clv
+        lda #$ee
+        sta PCR2
+        lda #0
+        sta DDRA2
+        rts
+
+; --- move the head to half track A, settle 10 ms (enough for erasing - four
+; revolutions follow)
+fahre   sta tmp
+fa1     lda cur
+        cmp tmp
+        beq fa9
+        bcc fa2
+        jsr stepab
+        jmp fa1
+fa2     jsr stepauf
+        jmp fa1
+fa9     ldx #2
+fa8     jsr ms5
+        dex
+        bne fa8
+        rts
+
+stepauf inc cur
+        lda DSKCNT
+        tay
+        iny
+        jmp step
+stepab  dec cur
+        lda DSKCNT
+        tay
+        dey
+step    tya
+        and #3
+        sta ztmp
+        lda DSKCNT
+        and #$fc
+        ora ztmp
+        sta DSKCNT
+        txa
+        pha
+        jsr ms5                 ; about 5 ms per half step
+        pla
+        tax
+        rts
+
+ms5     ldy #0                  ; 256 * 20 cycles = 5.1 ms
+m51     nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        dey
+        bne m51
+        rts

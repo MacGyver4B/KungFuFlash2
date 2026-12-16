@@ -1,0 +1,298 @@
+; k3verify.a65 - read the target disk again (REU bank 8..) and compare the data
+; blocks of each sector with the original in the REU. Sectors are matched by the
+; sector bits in the header (bytes 2 and 3), as every read starts at another block.
+
+; vflag is in copy.a65
+rbank   = $23
+vt      = $24                   ; 16 bit pointer target data block
+verr    = $26                   ; errors per track
+vtot    = $02                   ; errors in total (readable by the test)
+vj      = $27
+vk      = $28
+vstS    = $29                   ; start type source
+vstV    = $2a                   ; start type target
+vph     = $2b
+vbs     = $2c                   ; data block source
+vbv     = $2d                   ; data block target
+
+vphase  cli
+        jsr tstart              ; time of the verify (with VERIFY AGAIN)
+        ldx #0
+vm1     lda msgv,x
+        beq vm2
+        jsr CHROUT
+        inx
+        bne vm1
+vm2     lda #0
+        sta vretry
+        ldx #35                 ; check used tracks only
+vm0     lda used,x
+        sta vfl,x
+        dex
+        bne vm0
+vagain  lda #VERB                 ; second pass only for the tracks with errors -
+        sta rbank               ; every read starts at another place, a false alarm
+        ldx #35                 ; (speed variation at the read seam) goes away,
+vm3     lda vfl,x               ; a real error stays
+        sta rdu,x
+        dex
+        bne vm3
+        lda #1
+        sta rdstart
+        sta rdup
+        jsr rdall
+        lda $d011
+        ora #$10
+        sta $d011
+        cli
+        lda #0
+        sta vtot
+        sta trk
+vt9     ldx trk                 ; next track to check
+vt10    inx
+        cpx #36
+        beq vt11
+        lda vfl,x
+        beq vt10
+        stx trk
+        jsr vtrack
+        ldx trk
+        lda verr
+        sta vfl,x               ; no error - not read again in the second pass
+        beq vt9
+        clc                     ; report the track with an error
+        adc vtot
+        sta vtot
+        lda trk
+        jsr prdec
+        lda #32
+        jsr CHROUT
+        jmp vt9
+vt11
+        ldx #0
+        lda vtot
+        beq vt7
+        lda vretry
+        bne vt8
+        inc vretry
+vt12    lda msgr,x
+        beq vt13
+        jsr CHROUT
+        inx
+        bne vt12
+vt13    jmp vagain
+vt7     lda msgok,x
+        beq vt6t
+        jsr CHROUT
+        inx
+        bne vt7
+vt8     lda msgerr,x
+        beq vt8a
+        jsr CHROUT
+        inx
+        bne vt8
+vt8a    jsr tprint              ; "VERIFY 12 13 FAILED 14.0 S"
+        ldx #0
+vt8b    lda msgerr2,x
+        beq vt6
+        jsr CHROUT
+        inx
+        bne vt8b
+vt6     rts
+vt6t    jsr tprint              ; "VERIFY OK 12.4 S"
+        lda #13
+        jmp CHROUT
+
+; one track - source to VSRC, target to VDST (after the program), compare sectors
+vtrack  lda #0
+        sta verr
+        ldx trk
+        jsr zoneof
+        lda #>VSRC               ; source - capture (CAPB)
+        ldy #CAPB
+        jsr vfetch
+        lda #>VDST               ; target - verify capture (VERB)
+        ldy #VERB
+        jsr vfetch
+        ldx #0                  ; start types
+        lda VSRC
+        cmp #$52
+        beq vs1
+        inx
+vs1     stx vstS
+        ldx #0
+        lda VDST
+        cmp #$52
+        beq vs2
+        inx
+vs2     stx vstV
+        lda #0
+        sta vj
+vjl     lda #>VDST                ; target - header of pair vj
+        sta bstart
+        lda vstV
+        sta wst
+        lda vj
+        asl
+        ora vstV
+        sta wblk
+        jsr hkey
+        sta c2
+        stx c3
+        jsr nextb
+        sta vbv
+        lda #0                  ; source - find the pair with the same key
+        sta vk
+vkl     lda #>VSRC
+        sta bstart
+        lda vstS
+        sta wst
+        lda vk
+        asl
+        ora vstS
+        sta wblk
+        jsr hkey
+        cmp c2
+        bne vkn
+        cpx c3
+        beq vkf
+vkn     inc vk
+        lda vk
+        cmp wsec
+        bne vkl
+        inc verr                ; no matching sector
+        jmp vjn
+vkf     jsr nextb
+        sta vbs
+        lda #0
+        sta vph
+vpl     lda #>VDST                ; pointer target
+        sta bstart
+        lda vstV
+        sta wst
+        lda vbv
+        sta wblk
+        jsr blkcnt
+        lda vph
+        jsr blkadr
+        lda wt0
+        sta vt
+        lda wt0+1
+        sta vt+1
+        lda #>VSRC              ; pointer source
+        sta bstart
+        lda vstS
+        sta wst
+        lda vbs
+        sta wblk
+        jsr blkcnt
+        lda vph
+        jsr blkadr
+        ldx vph                 ; length 109 / 108 / 108
+        ldy #0
+vcl     lda (vt),y
+        cmp (wt0),y
+        bne vce
+        iny
+        tya
+        cmp vlen,x
+        bne vcl
+        inc vph
+        lda vph
+        cmp #3
+        bne vpl
+        jmp vjn
+vce     inc verr
+vjn     inc vj
+        lda vj
+        cmp wsec
+        beq vj9
+        jmp vjl
+vj9     rts
+
+; header key - A = byte 2 & $0f, X = byte 3 & $fc (block wblk)
+hkey    jsr blkcnt
+        lda #0                  ; byte 3 = phase 0, q 1
+        jsr blkadr
+        ldy #1
+        lda (wt0),y
+        and #$fc
+        pha
+        lda #2                  ; byte 2 = phase 2, q 0
+        jsr blkadr
+        ldy #0
+        lda (wt0),y
+        and #$0f
+        tay
+        pla
+        tax
+        tya
+        rts
+
+; A = (wblk + 1) mod 2S
+nextb   ldx wblk
+        inx
+        txa
+        pha
+        lda wsec
+        asl
+        sta vt
+        pla
+        cmp vt
+        bne nb1
+        lda #0
+nb1     rts
+
+; zone / sectors of track X
+zoneof  ldy #0
+        cpx #18
+        bcc zo1
+        iny
+        cpx #25
+        bcc zo1
+        iny
+        cpx #31
+        bcc zo1
+        iny
+zo1     sty wzone
+        lda zsec,y
+        sta wsec
+        rts
+
+; get REU track trk (bank +Y) to page A
+vfetch  sta REU+3
+        ldx trk
+        lda #0
+        sta REU+2
+        sta REU+10
+        tya                     ; CAPB/VERB -> address from the table (lay)
+        jsr radr
+        lda nlo,x
+        sta REU+7
+        lda npages,x
+        sta REU+8
+        lda #$91
+        sta REU+1
+        rts
+
+; print the number in A as decimal (0..99)
+prdec   ldx #$2f
+        sec
+pd1     inx
+        sbc #10
+        bcs pd1
+        adc #$3a
+        pha
+        txa
+        jsr CHROUT
+        pla
+        jmp CHROUT
+
+vlen    .byt 109, 108, 108
+msgv    .byt 13, "VERIFY ", 0          ; on the same line - tracks with errors, then OK/FAILED
+msgok   .byt "OK", 0
+msgerr  .byt "FAILED", 0
+msgerr2 .byt 13, "(ERRORS ON THE TRACKS LISTED)", 13, 0
+msgr    .byt 13, "VERIFY AGAIN ", 0
+vretry  .byt 0
+vfl     .dsb 36, 0

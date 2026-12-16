@@ -1,0 +1,68 @@
+; p36.a65 - 1541 - probe track 36 - are there headers with track 36? (xa)
+;
+; Job $E0 at $0500 (job 2), track 36 in $0A - the DOS moves the head there.
+; Density set to 0 ourselves (the DOS calculates density 2 for tracks 36-40, see w3drv).
+; Look at up to 16 syncs, count headers ($52) with track 36 - GCR byte 4 of the
+; header = $4E (track $24, byte 3 always ends in %10 for tracks 32-47).
+; Wait for a sync at most ~0.6 s (unformatted track - no sync).
+; Result in phit ($05FF) - number of hits (0 = no 40 track disk).
+
+DSKCNT  = $1c00
+DATA2   = $1c01
+PCR2    = $1c0c
+ACR2    = $1c0b
+ERRR    = $f969
+ptry    = $8c
+phit    = $05ff
+
+        * = $0500
+
+job     lda #$ee                ; read
+        sta PCR2
+        lda #$40                ; port A without latch (as acroff) - with the latch $1C01 returns
+        sta ACR2                ; an old byte after a pause (the header is never recognised)
+        lda DSKCNT
+        and #$9f
+        sta DSKCNT
+        lda #0
+        sta phit
+        lda #16
+        sta ptry
+pt      ldx #0                  ; wait for a sync, at most 65536 loops
+        ldy #0
+pw      bit DSKCNT
+        bpl ps
+        inx
+        bne pw
+        iny
+        bne pw
+        beq pend                ; no sync
+ps      ldx #0                  ; end of the sync (endless sync - abort)
+ps2     bit DSKCNT
+        bmi pr
+        inx
+        bne ps2
+        beq pend
+pr      clv
+pb1     bvc pb1
+        lda DATA2
+        clv
+        cmp #$52
+        bne pn
+        ldy #3                  ; skip GCR bytes 1-3, check byte 4
+pb2     bvc pb2
+        clv
+        dey
+        bne pb2
+pb3     bvc pb3
+        lda DATA2
+        clv
+        cmp #$4e
+        bne pn
+        inc phit
+pn      dec ptry
+        bne pt
+pend    lda #$41                ; latch on again (DOS)
+        sta ACR2
+        lda #1
+        jmp ERRR
