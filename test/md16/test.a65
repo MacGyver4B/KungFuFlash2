@@ -1,0 +1,267 @@
+; md16test - Magic Desk 16K (CRT type 85) bank test, runs at $C000
+; bank n (1..127), offset o (page p, byte y) - value = (y + 3*p + 5*n) & $FF
+; pass 1 - banks 1..127, 2 - 127..1, 3 - 400 random banks.
+        * = $c000
+ptr     = $fb
+bank    = $02
+base    = $03
+tmp     = $04
+pass    = $05
+rnd     = $06
+cnt     = $07           ; 2 bytes
+errs    = $09           ; error count (up to 255)
+line    = $0a           ; next screen line for errors
+scr     = $fd           ; 2 bytes screen pointer
+tp      = $22           ; 2 bytes text pointer
+
+start   sei
+        lda #0
+        sta $d020
+        sta $d021
+        ldx #0
+cls     lda #$20
+        sta $0400,x
+        sta $0500,x
+        sta $0600,x
+        sta $06e8,x
+        lda #1
+        sta $d800,x
+        sta $d900,x
+        sta $da00,x
+        sta $dae8,x
+        inx
+        bne cls
+        lda #0
+        sta errs
+        lda #4
+        sta line
+        ldx #<t_title
+        ldy #>t_title
+        lda #0
+        jsr prline
+
+; pass 1 - upwards
+        lda #1
+        sta pass
+        lda #1
+        sta bank
+p1      jsr check
+        inc bank
+        lda bank
+        cmp #128
+        bne p1
+; pass 2 - downwards
+        inc pass
+        lda #127
+        sta bank
+p2      jsr check
+        dec bank
+        bne p2
+; pass 3 - random
+        inc pass
+        lda #<400
+        sta cnt
+        lda #>400
+        sta cnt+1
+        lda #$5a
+        sta rnd
+p3      lda rnd                 ; rnd = rnd*5+1
+        asl
+        asl
+        clc
+        adc rnd
+        clc
+        adc #1
+        sta rnd
+        and #$7f
+        bne p3a
+        lda #1
+p3a     sta bank
+        jsr check
+        lda cnt
+        bne p3b
+        dec cnt+1
+p3b     dec cnt
+        lda cnt
+        ora cnt+1
+        bne p3
+
+; result
+        lda errs
+        bne fe
+        ldx #<t_ok
+        ldy #>t_ok
+        lda #2
+        jsr prline
+        lda #5
+        sta $d020
+        jmp *
+fe      ldx #<t_err
+        ldy #>t_err
+        lda #2
+        jsr prline
+        lda #2
+        sta $d020
+        jmp *
+
+; --- check a bank
+check   lda bank
+        sta $de00
+        jsr status
+        lda #$80
+        sta ptr+1
+        lda #0
+        sta ptr
+        ldx #0
+pg      txa                     ; base = 3*p + 5*n
+        sta tmp
+        asl
+        clc
+        adc tmp
+        sta base
+        lda bank
+        asl
+        asl
+        clc
+        adc bank
+        clc
+        adc base
+        sta base
+        ldy #0
+by      tya
+        clc
+        adc base
+        cmp (ptr),y
+        bne bad
+        iny
+        bne by
+        inc ptr+1
+        inx
+        cpx #64
+        bne pg
+        rts
+bad     inc errs
+        lda (ptr),y             ; keep the byte found
+        sta tmp
+        ldx #<t_bad
+        ldy #>t_bad
+        lda line
+        jsr prline              ; "PASS ? BANK ?? BAD, GOT BANK ??"
+        lda line
+        jsr linept
+        ldy #5
+        lda pass
+        jsr hex1
+        ldy #13
+        lda bank
+        jsr hex2
+        ; bank whose pattern was found - unique only at the start of a bank
+        ldy #31
+        lda ptr+1
+        cmp #$80
+        bne bad2
+        lda ptr
+        bne bad2
+        lda tmp                 ; byte0 = 5*n -> n = byte0*205
+        sta base
+        lda #0
+        ldx #8
+mul     asl
+        asl base
+        bcc mul2
+        clc
+        adc #205
+mul2    dex
+        bne mul
+        jsr hex2
+        jmp bad3
+bad2    lda #$3f                ; "??"
+        sta (scr),y
+        iny
+        sta (scr),y
+bad3    inc line
+        lda line
+        cmp #24
+        bcc bad4
+        lda #23
+        sta line
+bad4    rts
+
+; --- status in line 2 - "PASS n BANK hh"
+status  lda #2
+        jsr linept
+        ldx #0
+st1     lda t_stat,x
+        beq st2
+        jsr scrcode
+        sta $0400+80,x
+        inx
+        bne st1
+st2     ldy #5
+        lda pass
+        jsr hex1
+        ldy #13
+        lda bank
+        jmp hex2
+
+; --- print a text (X/Y = address, 0-terminated) in line A
+prline  stx tp
+        sty tp+1
+        jsr linept
+        ldy #0
+pl1     lda (tp),y
+        beq pl2
+        jsr scrcode
+        sta (scr),y
+        iny
+        bne pl1
+pl2     rts
+
+; --- scr = $0400 + 40*A
+linept  tax
+        lda #0
+        sta scr
+        lda #4
+        sta scr+1
+lp1     cpx #0
+        beq lp2
+        lda scr
+        clc
+        adc #40
+        sta scr
+        bcc lp3
+        inc scr+1
+lp3     dex
+        jmp lp1
+lp2     rts
+; --- A as two hex digits to (scr),y
+hex2    pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr hex1
+        pla
+        and #$0f
+hex1    cmp #10
+        bcc hx
+        sbc #9                  ; A-F = screen code 1..6
+        sta (scr),y
+        iny
+        rts
+hx      ora #$30
+        sta (scr),y
+        iny
+        rts
+; --- ASCII -> screen code
+scrcode cmp #$40
+        bcc sc1
+        sec
+        sbc #$40
+sc1     rts
+
+t_title .asc "MD16 BANK TEST - KFF2 CRT SWAP", 0
+t_stat  .asc "PASS 0 BANK $00", 0
+t_bad   .asc "PASS 0 BANK $00 BAD, GOT BANK $", 0
+t_ok    .asc "ALL BANKS OK (3 PASSES, 654 BANKS)", 0
+t_err   .asc "ERRORS - SEE BELOW                 ", 0

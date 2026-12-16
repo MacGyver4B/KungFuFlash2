@@ -1,0 +1,24 @@
+; kffutest - KFFU table test - one valid entry (U/R, utility menu F3), two that must
+; not appear (F with unknown action X for D64 files, U with unknown action X)
+        * = $07ff
+        .word $0801
+        .word nxt, 10
+        .byt $9e, "2061", 0
+nxt     .word 0
+        jmp start               ; $080D
+        .byt "KFFU", 1, 3
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "KFFU TEST", 0
+        .byt "F", "X", "D", "6", "4", 0, 0, 0, "KFFU F - MUST NOT APPEAR", 0
+        .byt "U", "X", 0, 0, 0, 0, 0, 0, "KFFU X - MUST NOT APPEAR", 0
+start   ldx #0
+loop    lda text,x
+        beq done
+        jsr $ffd2
+        inx
+        bne loop
+done    ldx $ba                 ; load device
+        lda #0
+        jsr $bdcd               ; print the number A (hi) / X (lo)
+        lda #13
+        jmp $ffd2
+text    .byt 147, "KFFU TEST OK, DEVICE ", 0

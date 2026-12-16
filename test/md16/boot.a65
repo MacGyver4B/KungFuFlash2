@@ -1,0 +1,25 @@
+; bank 0 of md16test.crt - autostart (CBM80), copies the test program to $C000
+        * = $8000
+        .word cold, cold
+        .byt $c3, $c2, $cd, $38, $30
+cold    sei
+        ldx #$ff
+        txs
+        cld
+        jsr $fda3               ; IOINIT
+        jsr $fd50               ; RAMTAS
+        jsr $fd15               ; RESTOR
+        jsr $ff5b               ; CINT
+        ldx #0
+cp      lda prog,x
+        sta $c000,x
+        lda prog+$100,x
+        sta $c100,x
+        lda prog+$200,x
+        sta $c200,x
+        lda prog+$300,x
+        sta $c300,x
+        inx
+        bne cp
+        jmp $c000
+prog    .bin 0, 0, "test.bin"
