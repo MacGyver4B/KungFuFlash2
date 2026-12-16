@@ -31,6 +31,42 @@ The VICE tests are in `test/hle` (see `test/README.md`).
 The SD card image should be at least 64 MB for FAT32 (FatFs refuses FAT32
 with too few clusters).
 
+## Interface C64 <-> microcontroller (emulated by the VICE cartridge)
+
+In launcher and drive emulation mode (`cartridges/kff.c`, `launcher/disk.s`):
+
+| Address | Read | Write |
+|---|---|---|
+| `$DE00` | data from the KFF buffer, read pointer +1 | data to the KFF buffer, write pointer +1 |
+| `$DE01` | command/reply register | command/reply register |
+| `$DE02` | KFF RAM | control: bit 0 = 1 KFF ROM on (16K), 0 off |
+| `$DE04/05` | read pointer (in the KFF RAM) | – |
+| `$DE06/07` | write pointer (in the KFF RAM) | – |
+| `$DE09` | ID register (like the EF3 USB control) | – |
+| `$DE03`, `$DE08-$DEFF` | KFF RAM (wedge code, test byte for the sync) | KFF RAM |
+| `$8000-$BFFF` | launcher ROM (16K) when on; Ultimax at start | – |
+
+The microcontroller puts a command into `$DE01`, the C64 answers with a reply code in the
+same register; data goes through `$DE00` and a buffer (`dat_buf`). Long actions (SD card)
+use `CMD_WAIT_SYNC`: the C64 saves 22 bytes from `$0100`, waits there in a loop (IRQ off)
+for `CMD_SYNC` and then checks the KFF RAM through `$DE03`.
+
+## Pitfalls
+
+- **Device number:** no VICE drive and no virtual device (traps) may be active on a
+  number of the KFF2 drive emulation.
+- **Wedge only in disk mode:** it is active when a PRG is started with RETURN or a folder
+  or image is mounted, not with "Load" and not for BASIC via F7 (REU on, wedge off). The
+  HLE does the same.
+- **Reproducible runs:** the firmware runs only at fixed points of the emulation and its
+  time counts as emulated cycles; nothing may depend on the speed of the PC, the file
+  system cache or the time of day (see the clock below).
+- **Static data:** the firmware is one translation unit (`main.c` includes the `.c` files)
+  and relies on a restart being a hardware reset; the HLE resets `.data`/`.bss` on every
+  restart (see Restart below).
+- **Not transferable:** cycle-exact assembler handlers (Kernal emulation, Magic Formel)
+  and DMA handlers - not needed, VICE emulates the cartridges itself.
+
 ## How it works
 
 - **Waiting**: the firmware only gives control back to VICE in
