@@ -2,6 +2,8 @@
  * Modified version of Easy Flash III USB Transfer Utilities v1.93 by Tom-Cat
  * Uses serial port instead of ftdi
  * Added interleave for turbo image write
+ * Added SD card commands p[ut], g[et] and d[ir] sd|sdr for Kung Fu Flash 2 and
+ * host:port (TCP) instead of a serial port, e.g. for the KFF2 emulation in VICE
 */
 
 #include <stdio.h>
@@ -14,16 +16,20 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <termios.h>
+#include <sys/socket.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 
 int serial;
 
-void close_serial(void)
+static void port_close(void)
 {
     close(serial);
     serial = -1;
 }
 
-int open_serial(const char * device)
+static int port_open(const char * device)
 {
     while (1)
     {
@@ -43,7 +49,7 @@ int open_serial(const char * device)
     if (isatty(serial) == 0)
     {
         fprintf(stderr, "not a serial port %s\n", device);
-        close_serial();
+        port_close();
         return 1;
     }
 
@@ -78,11 +84,11 @@ int open_serial(const char * device)
     }
 
     fprintf(stderr, "can't change settings on serial port %s\n", device);
-    close_serial();
+    port_close();
     return 1;
 }
 
-int serial_read(unsigned char * buf, size_t len)
+static int port_read(unsigned char * buf, size_t len)
 {
     int total_bytes_read = 0;
     unsigned char *buffer_location = buf;
@@ -104,7 +110,7 @@ int serial_read(unsigned char * buf, size_t len)
     return total_bytes_read;
 }
 
-int serial_write(unsigned char * buf, size_t len)
+static int port_write(unsigned char * buf, size_t len)
 {
     int total_bytes_written = 0;
     const unsigned char *buffer_location = buf;
@@ -126,17 +132,19 @@ int serial_write(unsigned char * buf, size_t len)
     return total_bytes_written;
 }
 #else
-#include <Windows.h>
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
 
 HANDLE serial;
 
-void close_serial(void)
+static void port_close(void)
 {
     CloseHandle(serial);
     serial = INVALID_HANDLE_VALUE;
 }
 
-int open_serial(const char * port)
+static int port_open(const char * port)
 {
     char filename[10];
     snprintf(filename, sizeof(filename), "\\\\.\\%s", port);
@@ -157,7 +165,7 @@ int open_serial(const char * port)
     if (!GetCommState(serial, &dcb))
     {
         fprintf(stderr, "can't get settings for serial port %s\n", port);
-        close_serial();
+        port_close();
         return 1;
     }
 
@@ -180,7 +188,7 @@ int open_serial(const char * port)
     if (!SetCommState(serial, &dcb))
     {
         fprintf(stderr, "can't change settings on serial port %s\n", port);
-        close_serial();
+        port_close();
         return 1;
     }
 
@@ -196,7 +204,7 @@ int open_serial(const char * port)
     return 0;
 }
 
-int serial_read(unsigned char * buf, size_t len)
+static int port_read(unsigned char * buf, size_t len)
 {
     int total_bytes_read = 0;
     unsigned char *buffer_location = buf;
@@ -218,7 +226,7 @@ int serial_read(unsigned char * buf, size_t len)
     return total_bytes_read;
 }
 
-int serial_write(unsigned char * buf, size_t len)
+static int port_write(unsigned char * buf, size_t len)
 {
     int total_bytes_written = 0;
     const unsigned char *buffer_location = buf;
@@ -240,6 +248,143 @@ int serial_write(unsigned char * buf, size_t len)
     return total_bytes_written;
 }
 #endif
+
+/*
+ * TCP instead of a serial port: the port argument is host:port (anything with
+ * a ':'), e.g. localhost:6464 for the KFF2 emulation in VICE.
+ */
+#ifndef _WIN32
+typedef int sock_t;
+#define BAD_SOCK        (-1)
+#define closesocket     close
+#else
+typedef SOCKET sock_t;
+#define BAD_SOCK        INVALID_SOCKET
+#endif
+
+static sock_t tcp_sock = BAD_SOCK;
+
+static int tcp_open(const char * address)
+{
+    char host[256];
+    const char *colon = strrchr(address, ':');
+    size_t len = colon - address;
+    if (len == 0 || len >= sizeof(host) || !colon[1])
+    {
+        fprintf(stderr, "bad address %s (host:port)\n", address);
+        return 1;
+    }
+    memcpy(host, address, len);
+    host[len] = 0;
+
+#ifdef _WIN32
+    WSADATA wsa;
+    if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0)
+    {
+        fprintf(stderr, "can't start winsock\n");
+        return 1;
+    }
+#endif
+
+    struct addrinfo hints = {0}, *res, *ai;
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    if (getaddrinfo(host, colon + 1, &hints, &res) != 0)
+    {
+        fprintf(stderr, "can't resolve %s\n", address);
+        return 1;
+    }
+
+    for (ai = res; ai; ai = ai->ai_next)
+    {
+        tcp_sock = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (tcp_sock == BAD_SOCK)
+        {
+            continue;
+        }
+        if (connect(tcp_sock, ai->ai_addr, (int)ai->ai_addrlen) == 0)
+        {
+            break;
+        }
+        closesocket(tcp_sock);
+        tcp_sock = BAD_SOCK;
+    }
+    freeaddrinfo(res);
+
+    if (tcp_sock == BAD_SOCK)
+    {
+        fprintf(stderr, "can't connect to %s\n", address);
+        return 1;
+    }
+
+    int one = 1;
+    setsockopt(tcp_sock, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof(one));
+    return 0;
+}
+
+static int tcp_read(unsigned char * buf, size_t len)
+{
+    size_t total = 0;
+    while (total < len)
+    {
+        int n = recv(tcp_sock, (char *)buf + total, (int)(len - total), 0);
+        if (n <= 0)
+        {
+            break;
+        }
+        total += n;
+    }
+
+    return (int)total;
+}
+
+static int tcp_write(unsigned char * buf, size_t len)
+{
+    size_t total = 0;
+    while (total < len)
+    {
+        int n = send(tcp_sock, (const char *)buf + total, (int)(len - total), 0);
+        if (n <= 0)
+        {
+            break;
+        }
+        total += n;
+    }
+
+    return (int)total;
+}
+
+void close_serial(void)
+{
+    if (tcp_sock != BAD_SOCK)
+    {
+        closesocket(tcp_sock);
+        tcp_sock = BAD_SOCK;
+        return;
+    }
+
+    port_close();
+}
+
+int open_serial(const char * port)
+{
+    if (strchr(port, ':'))
+    {
+        return tcp_open(port);
+    }
+
+    return port_open(port);
+}
+
+int serial_read(unsigned char * buf, size_t len)
+{
+    return tcp_sock != BAD_SOCK ? tcp_read(buf, len) : port_read(buf, len);
+}
+
+int serial_write(unsigned char * buf, size_t len)
+{
+    return tcp_sock != BAD_SOCK ? tcp_write(buf, len) : port_write(buf, len);
+}
 
 #define DEFAULT_INTERLEAVE 6
 
@@ -457,6 +602,12 @@ void printusage(const char * executable)
    printf("                                           - write image on c64 (#: 1-9)\n");
    printf(" r[ead]     file.d64|d81 [40] [kernal]     - read image from c64\n");
    printf(" d[ir]      file.d64|d81|d71               - display dir of file and check it\n");
+   printf("----------- SD card of the Kung Fu Flash 2 (launcher running): \n");
+   printf(" p[ut]      file [dir]                     - copy file to the SD card\n");
+   printf(" g[et]      path [file]                    - copy file from the SD card\n");
+   printf(" d[ir]      sd|sdr [dir]                   - list (sdr: with subdirs)\n");
+   printf("            paths relative to the launcher directory, or /...\n");
+   printf("-----------\n");
    printf(" f[ormat]   [40]                           - turbo format 1541 floppy\n");
    printf(" t[apwrite] file.tap                       - write tap file to tape\n");
    printf(" m[aketap]  file.tap                       - read tap file from tape\n");
@@ -470,6 +621,7 @@ void printusage(const char * executable)
 #else
    printf("Example: %s COM4 s\n", executable);
 #endif
+   printf("port can also be host:port (TCP), e.g. localhost:6464 for VICE\n");
    exit(1);
 }
 
@@ -487,6 +639,303 @@ void startcommand(unsigned char cmd)
   written = serial_read(bufstart, 1);          // get back ACK
 }
 
+/*
+ * SD card of the Kung Fu Flash 2 (launcher running): p[ut], g[et], d[ir] sd|sdr.
+ * The KFF2 firmware handles these itself (usb_files.c), the C64 is not used.
+ * Paths are relative to the current directory of the launcher, or absolute
+ * with a leading '/'. Numbers are little endian.
+ */
+#define SD_BLOCK 4096
+
+static const char * sd_errors[] = {
+    "OK", "can't open", "write error", "read error", "checksum error",
+    "timeout", "path too long"
+};
+
+static const char * sd_error(int status)
+{
+    return status < (int)(sizeof(sd_errors) / sizeof(sd_errors[0])) ?
+           sd_errors[status] : "unknown error";
+}
+
+static void sd_put_u32(unsigned char * p, uint32_t value)
+{
+    p[0] = value; p[1] = value >> 8; p[2] = value >> 16; p[3] = value >> 24;
+}
+
+static uint32_t sd_get_u32(const unsigned char * p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static int sd_start(const char * cmd)
+{
+    unsigned char start[12];
+    memcpy(start, "EFSTART:", 8);
+    memcpy(start + 8, cmd, 3);
+    start[11] = 0;
+    return serial_write(start, 12) == 12 ? 0 : -1;
+}
+
+static int sd_send_string(const char * str)
+{
+    size_t len = strlen(str);
+    if (len > 255)
+    {
+        fprintf(stderr, "path too long: %s\n", str);
+        return -1;
+    }
+
+    unsigned char l = (unsigned char)len;
+    if (serial_write(&l, 1) != 1 ||
+        serial_write((unsigned char *)str, len) != (int)len)
+    {
+        return -1;
+    }
+
+    return 0;
+}
+
+static int sd_status(const char * what)
+{
+    unsigned char status;
+    if (serial_read(&status, 1) != 1)
+    {
+        fprintf(stderr, "\n%s: no answer\n", what);
+        return -1;
+    }
+    if (status)
+    {
+        fprintf(stderr, "\n%s: %s\n", what, sd_error(status));
+        return -1;
+    }
+
+    return 0;
+}
+
+static int sd_put(const char * file, const char * dir)
+{
+    FILE *fp = fopen(file, "rb");
+    if (!fp)
+    {
+        fprintf(stderr, "can't open %s\n", file);
+        return 1;
+    }
+
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+
+    const char *name = file + strlen(file);
+    while (name > file && name[-1] != '/' && name[-1] != '\\' && name[-1] != ':')
+    {
+        name--;
+    }
+
+    printf(" - %s -> SD:%s%s%s (%ld bytes)\n", file, dir, (*dir && dir[strlen(dir)-1] != '/') ? "/" : "", name, size);
+
+    unsigned char head[4];
+    sd_put_u32(head, (uint32_t)size);
+    if (sd_start("PUT") || sd_send_string(dir) || sd_send_string(name) ||
+        serial_write(head, 4) != 4 || sd_status("open"))
+    {
+        fclose(fp);
+        return 1;
+    }
+
+    static unsigned char block[SD_BLOCK];
+    uint32_t sum = 0;
+    long done = 0;
+    while (done < size)
+    {
+        size_t n = size - done < SD_BLOCK ? size - done : SD_BLOCK;
+        if (fread(block, 1, n, fp) != n)
+        {
+            fprintf(stderr, "\nread error %s\n", file);
+            fclose(fp);
+            return 1;
+        }
+
+        for (size_t i = 0; i < n; i++)
+        {
+            sum += block[i];
+        }
+
+        if (serial_write(block, n) != (int)n || sd_status("write"))
+        {
+            fclose(fp);
+            return 1;
+        }
+
+        done += n;
+        printf("\r   %ld / %ld", done, size);
+        fflush(stdout);
+    }
+    fclose(fp);
+
+    sd_put_u32(head, sum);
+    if (serial_write(head, 4) != 4 || sd_status("checksum"))
+    {
+        return 1;
+    }
+
+    printf("\n - Done.\n");
+    return 0;
+}
+
+static int sd_get(const char * path, const char * local)
+{
+    if (!local)
+    {
+        local = path + strlen(path);
+        while (local > path && local[-1] != '/')
+        {
+            local--;
+        }
+    }
+
+    unsigned char head[4];
+    if (sd_start("GET") || sd_send_string(path) || sd_status("open") ||
+        serial_read(head, 4) != 4)
+    {
+        return 1;
+    }
+
+    uint32_t size = sd_get_u32(head);
+    printf(" - SD:%s -> %s (%u bytes)\n", path, local, (unsigned)size);
+
+    FILE *fp = fopen(local, "wb");
+    static unsigned char block[SD_BLOCK];
+    uint32_t sum = 0, done = 0;
+    int failed = !fp;
+    if (!fp)
+    {
+        fprintf(stderr, "can't create %s\n", local);
+    }
+
+    while (done < size)
+    {
+        size_t n = size - done < SD_BLOCK ? size - done : SD_BLOCK;
+        if (serial_read(block, n) != (int)n)
+        {
+            fprintf(stderr, "\nno data\n");
+            if (fp) fclose(fp);
+            return 1;
+        }
+
+        for (size_t i = 0; i < n; i++)
+        {
+            sum += block[i];
+        }
+        if (fp && fwrite(block, 1, n, fp) != n)
+        {
+            failed = 1;
+        }
+
+        unsigned char ack = failed ? 1 : 0;     // 1: the KFF2 stops sending
+        serial_write(&ack, 1);
+        if (failed)
+        {
+            fprintf(stderr, "\nwrite error %s\n", local);
+            if (fp) fclose(fp);
+            return 1;
+        }
+
+        done += n;
+        printf("\r   %u / %u", (unsigned)done, (unsigned)size);
+        fflush(stdout);
+    }
+    fclose(fp);
+
+    if (serial_read(head, 4) != 4 || sd_get_u32(head) != sum)
+    {
+        fprintf(stderr, "\nchecksum error\n");
+        remove(local);
+        return 1;
+    }
+
+    printf("\n - Done.\n");
+    return 0;
+}
+
+static int sd_dir(int recursive, const char * path)
+{
+    unsigned char flags = recursive ? 1 : 0;
+    if (sd_start("DIR") || serial_write(&flags, 1) != 1 ||
+        sd_send_string(path) || sd_status("open"))
+    {
+        return 1;
+    }
+
+    printf(" - SD:%s%s\n\n", *path ? path : ".", recursive ? " (recursive)" : "");
+    unsigned long files = 0, dirs = 0, bytes = 0;
+    while (1)
+    {
+        unsigned char type, head[4], len;
+        char name[256];
+        if (serial_read(&type, 1) != 1)
+        {
+            fprintf(stderr, "no answer\n");
+            return 1;
+        }
+        if (type == 0xff)
+        {
+            break;
+        }
+        if (serial_read(head, 4) != 4 || serial_read(&len, 1) != 1 ||
+            serial_read((unsigned char *)name, len) != len)
+        {
+            fprintf(stderr, "no answer\n");
+            return 1;
+        }
+        name[len] = 0;
+
+        if (type == 1)
+        {
+            printf("      <DIR>  %s/\n", name);
+            dirs++;
+        }
+        else
+        {
+            uint32_t size = sd_get_u32(head);
+            printf("%11u  %s\n", (unsigned)size, name);
+            files++;
+            bytes += size;
+        }
+    }
+
+    printf("\n %lu file(s), %lu bytes, %lu dir(s)\n", files, bytes, dirs);
+    return sd_status("dir") ? 1 : 0;
+}
+
+// p, g and d sd|sdr - true if argv was one of them (result in *rc)
+static int sd_command(int argc, char * argv[], int * rc)
+{
+    char cmd = argv[2][0];
+    if (cmd == 'p' && (argc == 4 || argc == 5))
+    {
+        *rc = sd_put(argv[3], argc == 5 ? argv[4] : "");
+        return 1;
+    }
+    if (cmd == 'g' && (argc == 4 || argc == 5))
+    {
+        *rc = sd_get(argv[3], argc == 5 ? argv[4] : NULL);
+        return 1;
+    }
+    if (cmd == 'd' && (argc == 4 || argc == 5) &&
+        (!strcmp(argv[3], "sd") || !strcmp(argv[3], "sdr")))
+    {
+        *rc = sd_dir(argv[3][2] == 'r', argc == 5 ? argv[4] : "");
+        return 1;
+    }
+    if (cmd == 'p' || cmd == 'g')
+    {
+        printusage(argv[0]);
+    }
+
+    return 0;
+}
+
 int main(int argc, char *argv[])
 {
   char *fname = NULL;
@@ -500,13 +949,20 @@ int main(int argc, char *argv[])
 
   char p00start[8] = "C64File\0";
 
-  printf("EF3 USB Client v1.93.1 - Kung Fu Flash version\n");
+  printf("EF3 USB Client v1.93.2 - Kung Fu Flash version (SD card, TCP)\n");
   if (argc < 3)
   {
         printusage(argv[0]);
   }
 
   if (open_serial(argv[1])) return 1;
+
+  int sd_rc;
+  if (sd_command(argc, argv, &sd_rc))
+  {
+        close_serial();
+        return sd_rc;
+  }
   int verify = 0;
 
   printf("\n");
