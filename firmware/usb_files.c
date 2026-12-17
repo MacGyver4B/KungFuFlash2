@@ -36,6 +36,7 @@
 #define USBF_ERR_SUM        4
 #define USBF_ERR_TIMEOUT    5
 #define USBF_ERR_PATH       6
+#define USBF_OK_DIR_CREATED 0x80    // put: OK, target directory created
 
 // Bytes of a start that is not ours - passed on to the launcher first
 static u8 usbf_replay_buf[12];
@@ -134,6 +135,35 @@ static u32 usbf_sum(const u8 *data, size_t size, u32 sum)
     return sum;
 }
 
+// Create the missing directories of path (up to len), like mkdir -p.
+// Returns 0 (all there), 1 (created) or -1 (error)
+static int usbf_make_dirs(char *path, size_t len)
+{
+    int created = 0;
+    for (size_t i = 1; i <= len; i++)
+    {
+        if (i < len && path[i] != '/')
+        {
+            continue;
+        }
+
+        char c = path[i];
+        path[i] = 0;
+        FRESULT res = f_mkdir(path);
+        path[i] = c;
+        if (res == FR_OK)
+        {
+            created = 1;
+        }
+        else if (res != FR_EXIST)
+        {
+            return -1;
+        }
+    }
+
+    return created;
+}
+
 static void usbf_put(void)
 {
     char *name = USBF_PATH2;
@@ -158,13 +188,25 @@ static void usbf_put(void)
     }
     strcpy(path + len, name);
 
+    // Target directory (without the last '/') is created when missing
+    int created = 0;
+    if (len > 1)
+    {
+        created = usbf_make_dirs(path, len - 1);
+        if (created < 0)
+        {
+            usbf_putc(USBF_ERR_PATH);
+            return;
+        }
+    }
+
     FIL file;
     if (!file_open(&file, path, FA_WRITE|FA_CREATE_ALWAYS))
     {
         usbf_putc(USBF_ERR_OPEN);
         return;
     }
-    usbf_putc(0);
+    usbf_putc(created ? USBF_OK_DIR_CREATED : 0);
 
     u8 status = 0;
     for (u32 done = 0; done < size; )

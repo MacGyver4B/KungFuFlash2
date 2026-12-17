@@ -648,8 +648,9 @@ void printusage(const char * executable)
    printf(" r[ead]     file.d64|d81 [40] [kernal]     - read image from c64\n");
    printf(" d[ir]      file.d64|d81|d71               - display dir of file and check it\n");
    printf("----------- SD card of the Kung Fu Flash 2 (launcher running): \n");
-   printf(" p[ut]      file [dir]                     - copy file to the SD card\n");
-   printf(" p[ut]      [-d dir] file|pattern ...      - copy files (* and ?) to the SD card\n");
+   printf(" p[ut]      file [sddir]                   - copy file to the SD card\n");
+   printf("            (sddir on the SD card, created when missing)\n");
+   printf(" p[ut]      [-d sddir] file|pattern ...    - copy files (* and ?) to the SD card\n");
    printf(" g[et]      path [file]                    - copy file from the SD card\n");
    printf(" d[ir]      sd|sdr [dir]                   - list (sdr: with subdirs)\n");
    printf("            paths relative to the launcher directory, or /...\n");
@@ -892,6 +893,11 @@ static int sd_status(const char * what)
     {
         fprintf(stderr, "\n%s: no answer\n", what);
         return -1;
+    }
+    if (status == 0x80)
+    {
+        printf(" - target directory created\n");
+        return 0;
     }
     if (status)
     {
