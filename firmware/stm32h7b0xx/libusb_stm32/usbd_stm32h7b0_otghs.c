@@ -77,11 +77,8 @@ static void ep_setstall(uint8_t ep, bool stall) {
             if (stall) {
                 _BST(_t, USB_OTG_DIEPCTL_STALL);
             } else {
-                // KFF2: CNAK instead of SNAK. With SNAK a packet waiting in the
-                // endpoint is never sent after the host cleared the halt (Windows
-                // does that after an aborted read), and the CDC send chain stops
                 _BMD(_t, USB_OTG_DIEPCTL_STALL,
-                     USB_OTG_DIEPCTL_SD0PID_SEVNFRM | USB_OTG_DIEPCTL_CNAK);
+                     USB_OTG_DIEPCTL_SD0PID_SEVNFRM | USB_OTG_DOEPCTL_SNAK);
             }
             EPIN(ep)->DIEPCTL = _t;
         }

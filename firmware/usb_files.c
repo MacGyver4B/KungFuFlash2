@@ -97,14 +97,8 @@ static void usbf_putc(u8 ch)
     }
 
     cyccnt_timer_start();
-    bool kicked = false;
     while (!usb_can_putc())
     {
-        if (!kicked && cyccnt_timer_elapsed_ms(20))
-        {
-            usb_tx_kick();      // send chain stopped (aborted read on the PC)?
-            kicked = true;
-        }
         if (cyccnt_timer_elapsed_ms(USBF_TIMEOUT_MS) || usb_gotc())
         {
             usbf_gone = true;   // PC stopped reading, or sent a new command
