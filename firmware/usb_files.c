@@ -78,6 +78,17 @@ static bool usbf_read(void *buffer, size_t size)
 
 static bool usbf_gone;      // the PC stopped reading: drop the rest
 
+// A new command from the PC while one is still sending (the user broke off
+// ef3usb and started it again): stop sending, the new command comes next
+static void usbf_check_new_command(void)
+{
+    static u8 count;
+    if (!(++count & 15) && usb_gotc())
+    {
+        usbf_gone = true;
+    }
+}
+
 static void usbf_putc(u8 ch)
 {
     if (usbf_gone)
@@ -86,11 +97,17 @@ static void usbf_putc(u8 ch)
     }
 
     cyccnt_timer_start();
+    bool kicked = false;
     while (!usb_can_putc())
     {
-        if (cyccnt_timer_elapsed_ms(USBF_TIMEOUT_MS))
+        if (!kicked && cyccnt_timer_elapsed_ms(20))
         {
-            usbf_gone = true;
+            usb_tx_kick();      // send chain stopped (aborted read on the PC)?
+            kicked = true;
+        }
+        if (cyccnt_timer_elapsed_ms(USBF_TIMEOUT_MS) || usb_gotc())
+        {
+            usbf_gone = true;   // PC stopped reading, or sent a new command
             return;
         }
     }
@@ -312,6 +329,7 @@ static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
     size_t len = strlen(path);
     while (!usbf_gone && f_readdir(&dir, &info) == FR_OK && info.fname[0])
     {
+        usbf_check_new_command();
         if (info.fname[0] == '.' || (info.fattrib & (AM_HID|AM_SYS)))
         {
             continue;
@@ -392,6 +410,24 @@ static void usbf_dir(void)
 
 // The PC sent something while the launcher runs. Our commands are handled
 // here (true), anything else is kept for the EF3 USB loader (false).
+// TST: measuring aid for the USB path to the PC. Sends size bytes of 32-bit
+// counter words (little endian) as fast as possible, the same way as DIR
+static void usbf_test(void)
+{
+    u32 size;
+    if (!usbf_read(&size, 4))
+    {
+        return;
+    }
+
+    usbf_putc(0);
+    for (u32 i = 0; i < size / 4 && !usbf_gone; i++)
+    {
+        usbf_check_new_command();
+        usbf_write_u32(i);
+    }
+}
+
 // MNU: answer, then start the launcher again so it reads the directory anew
 static void usbf_menu(void)
 {
@@ -431,7 +467,8 @@ static bool usbf_command(void)
         void (*handler)(void) = !memcmp(cmd, "PUT", 3) ? usbf_put :
                                 !memcmp(cmd, "GET", 3) ? usbf_get :
                                 !memcmp(cmd, "DIR", 3) ? usbf_dir :
-                                !memcmp(cmd, "MNU", 3) ? usbf_menu : NULL;
+                                !memcmp(cmd, "MNU", 3) ? usbf_menu :
+                                !memcmp(cmd, "TST", 3) ? usbf_test : NULL;
         if (handler)
         {
             usbf_gone = false;
