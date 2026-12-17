@@ -16,6 +16,7 @@
 #include <fcntl.h>
 #include <errno.h>
 #include <termios.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -130,6 +131,15 @@ static int port_write(unsigned char * buf, size_t len)
     }
 
     return total_bytes_written;
+}
+// Data there within ms? (1 = yes)
+static int port_wait(int ms)
+{
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(serial, &set);
+    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
+    return select(serial + 1, &set, NULL, NULL, &tv) > 0;
 }
 #else
 #include <winsock2.h>
@@ -246,6 +256,24 @@ static int port_write(unsigned char * buf, size_t len)
     }
 
     return total_bytes_written;
+}
+// Data there within ms? (1 = yes)
+static int port_wait(int ms)
+{
+    for (int waited = 0; ; waited += 10)
+    {
+        COMSTAT comStat;
+        DWORD dwErrorFlags;
+        if (ClearCommError(serial, &dwErrorFlags, &comStat) && comStat.cbInQue)
+        {
+            return 1;
+        }
+        if (waited >= ms)
+        {
+            return 0;
+        }
+        Sleep(10);
+    }
 }
 #endif
 
@@ -384,6 +412,21 @@ int serial_read(unsigned char * buf, size_t len)
 int serial_write(unsigned char * buf, size_t len)
 {
     return tcp_sock != BAD_SOCK ? tcp_write(buf, len) : port_write(buf, len);
+}
+
+// Data there within ms? (1 = yes)
+int serial_wait(int ms)
+{
+    if (tcp_sock == BAD_SOCK)
+    {
+        return port_wait(ms);
+    }
+
+    fd_set set;
+    FD_ZERO(&set);
+    FD_SET(tcp_sock, &set);
+    struct timeval tv = { ms / 1000, (ms % 1000) * 1000 };
+    return select((int)tcp_sock + 1, &set, NULL, NULL, &tv) > 0;
 }
 
 #define DEFAULT_INTERLEAVE 6
@@ -645,6 +688,124 @@ void startcommand(unsigned char cmd)
  * Paths are relative to the current directory of the launcher, or absolute
  * with a leading '/'. Numbers are little endian.
  */
+/*
+ * Names on the SD card are in code page 437 (FatFs of the KFF2). The PC side
+ * uses UTF-8 for the output and for the arguments (Windows: the ANSI code page
+ * for the arguments and local file names).
+ */
+static const unsigned short cp437_high[128] = {
+    0x00c7, 0x00fc, 0x00e9, 0x00e2, 0x00e4, 0x00e0, 0x00e5, 0x00e7,
+    0x00ea, 0x00eb, 0x00e8, 0x00ef, 0x00ee, 0x00ec, 0x00c4, 0x00c5,
+    0x00c9, 0x00e6, 0x00c6, 0x00f4, 0x00f6, 0x00f2, 0x00fb, 0x00f9,
+    0x00ff, 0x00d6, 0x00dc, 0x00a2, 0x00a3, 0x00a5, 0x20a7, 0x0192,
+    0x00e1, 0x00ed, 0x00f3, 0x00fa, 0x00f1, 0x00d1, 0x00aa, 0x00ba,
+    0x00bf, 0x2310, 0x00ac, 0x00bd, 0x00bc, 0x00a1, 0x00ab, 0x00bb,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+    0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+    0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+    0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+    0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+    0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+    0x03b1, 0x00df, 0x0393, 0x03c0, 0x03a3, 0x03c3, 0x00b5, 0x03c4,
+    0x03a6, 0x0398, 0x03a9, 0x03b4, 0x221e, 0x03c6, 0x03b5, 0x2229,
+    0x2261, 0x00b1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00f7, 0x2248,
+    0x00b0, 0x2219, 0x00b7, 0x221a, 0x207f, 0x00b2, 0x25a0, 0x00a0,
+};
+
+static unsigned int cp437_to_ucs(unsigned char c)
+{
+    return c < 0x80 ? c : cp437_high[c - 0x80];
+}
+
+static unsigned char ucs_to_cp437(unsigned int u)
+{
+    if (u < 0x80)
+    {
+        return (unsigned char)u;
+    }
+    for (int i = 0; i < 128; i++)
+    {
+        if (cp437_high[i] == u)
+        {
+            return (unsigned char)(0x80 + i);
+        }
+    }
+    return '?';
+}
+
+// UTF-8 of one code point into out, returns the length
+static int ucs_to_utf8(unsigned int u, char * out)
+{
+    if (u < 0x80) { out[0] = u; return 1; }
+    if (u < 0x800) { out[0] = 0xc0 | (u >> 6); out[1] = 0x80 | (u & 0x3f); return 2; }
+    out[0] = 0xe0 | (u >> 12); out[1] = 0x80 | ((u >> 6) & 0x3f); out[2] = 0x80 | (u & 0x3f);
+    return 3;
+}
+
+// Name from the SD card for the output (UTF-8)
+static const char * sd_show(const char * cp437)
+{
+    static char out[256 * 3 + 1];
+    char *p = out;
+    for (const unsigned char *c = (const unsigned char *)cp437; *c; c++)
+    {
+        unsigned int u = cp437_to_ucs(*c);
+        p += ucs_to_utf8(u < 0x20 ? '?' : u, p);
+    }
+    *p = 0;
+    return out;
+}
+
+static void sd_console_utf8(void)
+{
+#ifdef _WIN32
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+}
+
+// Argument or local name (UTF-8; Windows: ANSI code page) to code page 437
+static const char * sd_to_cp437(const char * native)
+{
+    static char out[512];
+    size_t n = 0;
+#ifdef _WIN32
+    wchar_t wide[512];
+    int len = MultiByteToWideChar(CP_ACP, 0, native, -1, wide, 512);
+    for (int i = 0; i < len - 1 && n < sizeof(out) - 1; i++)
+    {
+        out[n++] = ucs_to_cp437(wide[i]);
+    }
+#else
+    const unsigned char *c = (const unsigned char *)native;
+    while (*c && n < sizeof(out) - 1)
+    {
+        unsigned int u = *c++;
+        if (u >= 0xe0 && c[0] && c[1]) { u = ((u & 0x0f) << 12) | ((c[0] & 0x3f) << 6) | (c[1] & 0x3f); c += 2; }
+        else if (u >= 0xc0 && c[0]) { u = ((u & 0x1f) << 6) | (c[0] & 0x3f); c++; }
+        out[n++] = ucs_to_cp437(u);
+    }
+#endif
+    out[n] = 0;
+    return out;
+}
+
+// Local file for writing, name from the SD card (code page 437)
+static FILE * sd_fopen_local(const char * cp437)
+{
+#ifdef _WIN32
+    wchar_t wide[256];
+    int n = 0;
+    for (const unsigned char *c = (const unsigned char *)cp437; *c && n < 255; c++)
+    {
+        wide[n++] = (wchar_t)cp437_to_ucs(*c);
+    }
+    wide[n] = 0;
+    return _wfopen(wide, L"wb");
+#else
+    return fopen(sd_show(cp437), "wb");
+#endif
+}
+
 #define SD_BLOCK 4096
 
 static const char * sd_errors[] = {
@@ -675,6 +836,31 @@ static int sd_start(const char * cmd)
     memcpy(start + 8, cmd, 3);
     start[11] = 0;
     return serial_write(start, 12) == 12 ? 0 : -1;
+}
+
+// Skip everything up to the marker A5 'KFFSD' that starts each answer (the rest
+// of an earlier command that was broken off is still on its way)
+static int sd_sync(void)
+{
+    static const unsigned char marker[6] = {0xa5, 'K', 'F', 'F', 'S', 'D'};
+    unsigned int got = 0, skipped = 0;
+    while (got < sizeof(marker))
+    {
+        unsigned char c;
+        if (!serial_wait(5000) || serial_read(&c, 1) != 1)
+        {
+            fprintf(stderr, "no answer from the KFF2 (launcher running? firmware 2.b7 or newer?)\n");
+            return -1;
+        }
+        got = c == marker[got] ? got + 1 : (c == marker[0] ? 1 : 0);
+        skipped++;
+    }
+
+    if (skipped > sizeof(marker))
+    {
+        printf(" (%u bytes of an earlier command skipped)\n", skipped - (unsigned)sizeof(marker));
+    }
+    return 0;
 }
 
 static int sd_send_string(const char * str)
@@ -736,8 +922,10 @@ static int sd_put(const char * file, const char * dir)
 
     unsigned char head[4];
     sd_put_u32(head, (uint32_t)size);
-    if (sd_start("PUT") || sd_send_string(dir) || sd_send_string(name) ||
-        serial_write(head, 4) != 4 || sd_status("open"))
+    char sd_dir_name[512];
+    strcpy(sd_dir_name, sd_to_cp437(dir));
+    if (sd_start("PUT") || sd_send_string(sd_dir_name) || sd_send_string(sd_to_cp437(name)) ||
+        serial_write(head, 4) != 4 || sd_sync() || sd_status("open"))
     {
         fclose(fp);
         return 1;
@@ -783,34 +971,34 @@ static int sd_put(const char * file, const char * dir)
     return 0;
 }
 
-static int sd_get(const char * path, const char * local)
+static int sd_get(const char * path_native, const char * local)
 {
-    if (!local)
+    char path[512];
+    strcpy(path, sd_to_cp437(path_native));
+    const char *sd_name = path + strlen(path);
+    while (sd_name > path && sd_name[-1] != '/')
     {
-        local = path + strlen(path);
-        while (local > path && local[-1] != '/')
-        {
-            local--;
-        }
+        sd_name--;
     }
 
     unsigned char head[4];
-    if (sd_start("GET") || sd_send_string(path) || sd_status("open") ||
+    if (sd_start("GET") || sd_send_string(path) || sd_sync() || sd_status("open") ||
         serial_read(head, 4) != 4)
     {
         return 1;
     }
 
     uint32_t size = sd_get_u32(head);
-    printf(" - SD:%s -> %s (%u bytes)\n", path, local, (unsigned)size);
+    sd_console_utf8();
+    printf(" - SD:%s -> %s (%u bytes)\n", path_native, local ? local : sd_show(sd_name), (unsigned)size);
 
-    FILE *fp = fopen(local, "wb");
+    FILE *fp = local ? fopen(local, "wb") : sd_fopen_local(sd_name);
     static unsigned char block[SD_BLOCK];
     uint32_t sum = 0, done = 0;
     int failed = !fp;
     if (!fp)
     {
-        fprintf(stderr, "can't create %s\n", local);
+        fprintf(stderr, "can't create %s\n", local ? local : sd_show(sd_name));
     }
 
     while (done < size)
@@ -836,7 +1024,7 @@ static int sd_get(const char * path, const char * local)
         serial_write(&ack, 1);
         if (failed)
         {
-            fprintf(stderr, "\nwrite error %s\n", local);
+            fprintf(stderr, "\nwrite error\n");
             if (fp) fclose(fp);
             return 1;
         }
@@ -849,8 +1037,7 @@ static int sd_get(const char * path, const char * local)
 
     if (serial_read(head, 4) != 4 || sd_get_u32(head) != sum)
     {
-        fprintf(stderr, "\nchecksum error\n");
-        remove(local);
+        fprintf(stderr, "\nchecksum error - the file is not complete\n");
         return 1;
     }
 
@@ -862,13 +1049,14 @@ static int sd_dir(int recursive, const char * path)
 {
     unsigned char flags = recursive ? 1 : 0;
     if (sd_start("DIR") || serial_write(&flags, 1) != 1 ||
-        sd_send_string(path) || sd_status("open"))
+        sd_send_string(sd_to_cp437(path)) || sd_sync() || sd_status("open"))
     {
         return 1;
     }
 
     printf(" - SD:%s%s\n\n", *path ? path : ".", recursive ? " (recursive)" : "");
     unsigned long files = 0, dirs = 0, bytes = 0;
+    sd_console_utf8();
     while (1)
     {
         unsigned char type, head[4], len;
@@ -892,19 +1080,19 @@ static int sd_dir(int recursive, const char * path)
 
         if (type == 1)
         {
-            printf("      <DIR>  %s/\n", name);
+            printf("      <DIR>  %s/\n", sd_show(name));
             dirs++;
         }
         else
         {
             uint32_t size = sd_get_u32(head);
-            printf("%11u  %s\n", (unsigned)size, name);
+            printf("%8u KB  %s\n", (unsigned)((size + 1023) / 1024), sd_show(name));
             files++;
             bytes += size;
         }
     }
 
-    printf("\n %lu file(s), %lu bytes, %lu dir(s)\n", files, bytes, dirs);
+    printf("\n %lu file(s), %lu KB, %lu dir(s)\n", files, (bytes + 1023) / 1024, dirs);
     return sd_status("dir") ? 1 : 0;
 }
 
