@@ -648,9 +648,8 @@ void printusage(const char * executable)
    printf(" r[ead]     file.d64|d81 [40] [kernal]     - read image from c64\n");
    printf(" d[ir]      file.d64|d81|d71               - display dir of file and check it\n");
    printf("----------- SD card of the Kung Fu Flash 2 (launcher running): \n");
-   printf(" p[ut]      file [sddir]                   - copy file to the SD card\n");
-   printf("            (sddir on the SD card, created when missing)\n");
-   printf(" p[ut]      [-d sddir] file|pattern ...    - copy files (* and ?) to the SD card\n");
+   printf(" p[ut]      file|pattern ... [sddir]       - copy files (* and ?) to the SD card\n");
+   printf("            (sddir: last argument, on the SD card, created when missing)\n");
    printf(" g[et]      path [file]                    - copy file from the SD card\n");
    printf(" d[ir]      sd|sdr [dir]                   - list (sdr: with subdirs)\n");
    printf("            paths relative to the launcher directory, or /...\n");
@@ -1194,7 +1193,7 @@ static void sd_menu(void)
 
 static int sd_put_files(int argc, char * argv[]);
 
-// p file [dir]  or  p [-d dir] file|pattern ...; afterwards one launcher restart
+// p file|pattern ... [sddir]; afterwards one launcher restart
 static int sd_put_args(int argc, char * argv[])
 {
     int rc = sd_put_files(argc, argv);
@@ -1207,31 +1206,28 @@ static int sd_put_args(int argc, char * argv[])
 
 static int sd_put_files(int argc, char * argv[])
 {
+    // p file|pattern ... [sddir]: with more than one argument the last one is
+    // the target directory on the SD card
     const char *dir = "";
-    int first = 3;
-    if (argc > 4 && !strcmp(argv[3], "-d"))
+    int last = argc - 1;
+    if (argc > 4)
     {
-        dir = argv[4];
-        first = 5;
-    }
-    else if (argc == 5 && !strpbrk(argv[3], "*?") && !strpbrk(argv[4], "*?"))
-    {
-        return sd_put_one(argv[3], argv[4]);   // p file dir
-    }
-    else if (argc > 5)
-    {
-        fprintf(stderr, "several files: give the target directory with -d dir\n");
-        return 1;
-    }
-
-    if (first >= argc)
-    {
-        fprintf(stderr, "no file given\n");
-        return 1;
+        dir = argv[last];
+        FILE *fp;
+        if (strpbrk(dir, "*?") || (fp = fopen(dir, "rb")) != NULL)
+        {
+            if (!strpbrk(dir, "*?"))
+            {
+                fclose(fp);
+            }
+            fprintf(stderr, "last argument %s is a local file or pattern - give the target directory on the SD card last\n", dir);
+            return 1;
+        }
+        last--;
     }
 
     int errors = 0, count = 0;
-    for (int i = first; i < argc; i++)
+    for (int i = 3; i <= last; i++)
     {
         errors += sd_put_pattern(argv[i], dir, &count);
     }
