@@ -145,6 +145,7 @@ static unsigned int hle_wait(unsigned int events, u64 until_clk)
 // waiting for. A running firmware timer limits the wait
 static void hle_usb_flush(void);
 static void usb_flush(void) { hle_usb_flush(); }
+static void usb_tx_kick(void) { hle_usb_flush(); }
 
 static void hle_yield(void)
 {
