@@ -270,6 +270,16 @@ static void usb_putc(char ch)
     utx_wait = false;
 }
 
+// Wait until the PC has taken all bytes (at most 200 ms)
+static void usb_flush(void)
+{
+    for (u32 ms = 0; utx_pos && ms < 200; ms++)
+    {
+        delay_ms(1);
+    }
+    delay_ms(20);
+}
+
 static bool usb_gotc(void)
 {
     if (usb_reset_requested())

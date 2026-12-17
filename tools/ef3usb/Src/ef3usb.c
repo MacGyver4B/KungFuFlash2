@@ -1101,12 +1101,24 @@ static int sd_dir(int recursive, const char * path)
 
 // p, g and d sd|sdr - true if argv was one of them (result in *rc)
 // Put one file or all files that match a pattern (* and ?), returns the error count
+static int sd_puts_ok = 0;
+
+static int sd_put_one(const char * file, const char * dir)
+{
+    int rc = sd_put(file, dir);
+    if (!rc)
+    {
+        sd_puts_ok++;
+    }
+    return rc;
+}
+
 static int sd_put_pattern(const char * pattern, const char * dir, int * count)
 {
     if (!strpbrk(pattern, "*?"))
     {
         (*count)++;
-        return sd_put(pattern, dir) ? 1 : 0;
+        return sd_put_one(pattern, dir) ? 1 : 0;
     }
 
     // Directory part of the pattern, the found names have none
@@ -1132,7 +1144,7 @@ static int sd_put_pattern(const char * pattern, const char * dir, int * count)
             snprintf(path, sizeof(path), "%.*s%s", (int)dlen, pattern, fd.cFileName);
             found++;
             (*count)++;
-            errors += sd_put(path, dir) ? 1 : 0;
+            errors += sd_put_one(path, dir) ? 1 : 0;
         }
         while (FindNextFileA(h, &fd));
         FindClose(h);
@@ -1150,7 +1162,7 @@ static int sd_put_pattern(const char * pattern, const char * dir, int * count)
             }
             found++;
             (*count)++;
-            errors += sd_put(g.gl_pathv[i], dir) ? 1 : 0;
+            errors += sd_put_one(g.gl_pathv[i], dir) ? 1 : 0;
         }
         globfree(&g);
     }
@@ -1164,8 +1176,30 @@ static int sd_put_pattern(const char * pattern, const char * dir, int * count)
     return errors;
 }
 
-// p file [dir]  or  p [-d dir] file|pattern ...
+// Start the launcher again so it shows the new files
+static void sd_menu(void)
+{
+    if (sd_start("MNU") || sd_sync() || sd_status("menu"))
+    {
+        return;
+    }
+    printf(" - Launcher restarted\n");
+}
+
+static int sd_put_files(int argc, char * argv[]);
+
+// p file [dir]  or  p [-d dir] file|pattern ...; afterwards one launcher restart
 static int sd_put_args(int argc, char * argv[])
+{
+    int rc = sd_put_files(argc, argv);
+    if (sd_puts_ok)
+    {
+        sd_menu();
+    }
+    return rc;
+}
+
+static int sd_put_files(int argc, char * argv[])
 {
     const char *dir = "";
     int first = 3;
@@ -1176,7 +1210,7 @@ static int sd_put_args(int argc, char * argv[])
     }
     else if (argc == 5 && !strpbrk(argv[3], "*?") && !strpbrk(argv[4], "*?"))
     {
-        return sd_put(argv[3], argv[4]);       // p file dir
+        return sd_put_one(argv[3], argv[4]);   // p file dir
     }
     else if (argc > 5)
     {

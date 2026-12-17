@@ -350,6 +350,14 @@ static void usbf_dir(void)
 
 // The PC sent something while the launcher runs. Our commands are handled
 // here (true), anything else is kept for the EF3 USB loader (false).
+// MNU: answer, then start the launcher again so it reads the directory anew
+static void usbf_menu(void)
+{
+    usbf_putc(0);
+    usb_flush();
+    restart_to_menu();
+}
+
 static bool usbf_command(void)
 {
     static const char start[] = "EFSTART:";
@@ -380,7 +388,8 @@ static bool usbf_command(void)
         const char *cmd = (const char *)buf + 8;
         void (*handler)(void) = !memcmp(cmd, "PUT", 3) ? usbf_put :
                                 !memcmp(cmd, "GET", 3) ? usbf_get :
-                                !memcmp(cmd, "DIR", 3) ? usbf_dir : NULL;
+                                !memcmp(cmd, "DIR", 3) ? usbf_dir :
+                                !memcmp(cmd, "MNU", 3) ? usbf_menu : NULL;
         if (handler)
         {
             usbf_gone = false;
