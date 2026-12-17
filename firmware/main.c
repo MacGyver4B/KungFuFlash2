@@ -114,8 +114,11 @@ int main(void)
         // Save EEPROM content if CRT has written it
         eeprom_service();
 
-        // Forward data from USB to C64
-        if (usb_gotc() && ef3_can_putc())
+        // Forward data from USB to C64 (first what the launcher read itself)
+        if (usbf_replay())
+        {
+        }
+        else if (usb_gotc() && ef3_can_putc())
         {
             ef3_putc(usb_getc());
         }
