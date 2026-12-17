@@ -1242,7 +1242,7 @@ int main(int argc, char *argv[])
 
   char p00start[8] = "C64File\0";
 
-  printf("EF3 USB Client v1.93.4 - Kung Fu Flash version (SD card, TCP)\n");
+  printf("EF3 USB Client v1.93.1 - Kung Fu Flash version (SD card, TCP)\n");
   if (argc < 3)
   {
         printusage(argv[0]);
