@@ -173,6 +173,7 @@ SECTIONS
     *(.text.rtc_init)
     *(.text.rtc_init_mode*)
     *(.text.rtc_set)
+    *(.text.usbf_*)
     *(.text.f_mkdir)
     *(.text.format_path*)
     *(.text.options_dir)

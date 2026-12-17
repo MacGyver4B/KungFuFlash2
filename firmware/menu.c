@@ -33,6 +33,7 @@
 #include "menu_t64.c"
 #include "menu_utilities.c"
 #include "menu_settings.c"
+#include "usb_files.c"
 
 static void menu_loop(void)
 {
@@ -57,6 +58,11 @@ static void menu_loop(void)
         {
             if (usb_gotc())
             {
+                if (usbf_command())
+                {
+                    continue;       // ef3usb p, g or d sd - done here
+                }
+
                 cfg_file.boot_type = CFG_USB;
                 should_save_cfg = false;
                 cmd = CMD_WAIT_SYNC;
