@@ -8,6 +8,25 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdarg.h>
+#include <stdlib.h>
+
+// EF3USB_DEBUG=1 prints each step to stderr (to find where it hangs)
+static void dbg(const char * step)
+{
+    static int on = -1;
+    if (on < 0)
+    {
+        on = getenv("EF3USB_DEBUG") != NULL;
+    }
+    if (on)
+    {
+        fprintf(stderr, "[%s]\n", step);
+        fflush(stderr);
+    }
+}
+
+#include <time.h>
 #include <stdlib.h>
 #include <stdint.h>
 
@@ -91,6 +110,7 @@ static int port_open(const char * device)
     return 1;
 }
 
+
 static int port_read(unsigned char * buf, size_t len)
 {
     int total_bytes_read = 0;
@@ -134,6 +154,11 @@ static int port_write(unsigned char * buf, size_t len)
 
     return total_bytes_written;
 }
+static void port_write_timeout(int ms)
+{
+    (void)ms;   // USB serial on Linux/macOS: writes do not block for long
+}
+
 // Data there within ms? (1 = yes)
 static int port_wait(int ms)
 {
@@ -161,6 +186,7 @@ static int port_open(const char * port)
     char filename[10];
     snprintf(filename, sizeof(filename), "\\\\.\\%s", port);
 
+    dbg("CreateFile");
     if ((serial = CreateFile(filename, GENERIC_READ|GENERIC_WRITE,
         0,              // exclusive access
         NULL,           // no security attrs
@@ -174,6 +200,7 @@ static int port_open(const char * port)
 
     DCB dcb = {0};
     dcb.DCBlength = sizeof(dcb);
+    dbg("GetCommState");
     if (!GetCommState(serial, &dcb))
     {
         fprintf(stderr, "can't get settings for serial port %s\n", port);
@@ -197,6 +224,7 @@ static int port_open(const char * port)
     dcb.fAbortOnError       = 0;
     dcb.fRtsControl         = RTS_CONTROL_DISABLE;
     dcb.fDtrControl         = DTR_CONTROL_DISABLE;
+    dbg("SetCommState");
     if (!SetCommState(serial, &dcb))
     {
         fprintf(stderr, "can't change settings on serial port %s\n", port);
@@ -207,12 +235,15 @@ static int port_open(const char * port)
     COMMTIMEOUTS commTimeOuts = {0};
     SetCommTimeouts(serial, &commTimeOuts);
 
+    dbg("FlushFileBuffers");
     FlushFileBuffers(serial);
+    dbg("PurgeComm");
     PurgeComm(serial, PURGE_TXABORT|PURGE_RXABORT|PURGE_TXCLEAR|PURGE_RXCLEAR);
 
     COMSTAT comStat;
     DWORD dwErrorFlags;
     ClearCommError(serial, &dwErrorFlags, &comStat);
+    dbg("port open");
     return 0;
 }
 
@@ -246,7 +277,8 @@ static int port_write(unsigned char * buf, size_t len)
     while (total_bytes_written < len)
     {
         DWORD bytes_written;
-        if (WriteFile(serial, buffer_location, len - total_bytes_written, &bytes_written, NULL))
+        if (WriteFile(serial, buffer_location, len - total_bytes_written, &bytes_written, NULL) &&
+            bytes_written)
         {
             total_bytes_written += bytes_written;
             buffer_location += bytes_written;
@@ -259,6 +291,15 @@ static int port_write(unsigned char * buf, size_t len)
 
     return total_bytes_written;
 }
+// SD commands: writing gives up after ms, so a KFF2 that takes no data does
+// not hang ef3usb (the C64 transfers keep the blocking writes)
+static void port_write_timeout(int ms)
+{
+    COMMTIMEOUTS commTimeOuts = {0};
+    commTimeOuts.WriteTotalTimeoutConstant = ms;
+    SetCommTimeouts(serial, &commTimeOuts);
+}
+
 // Data there within ms? (1 = yes)
 static int port_wait(int ms)
 {
@@ -652,6 +693,7 @@ void printusage(const char * executable)
    printf("            (sddir: last argument, on the SD card, created when missing)\n");
    printf(" g[et]      path [file]                    - copy file from the SD card\n");
    printf(" d[ir]      sd|sdr [dir]                   - list (sdr: with subdirs)\n");
+   printf(" u[sbtest]  [KB] [chunk]                   - test the USB path from the KFF2\n");
    printf("            paths relative to the launcher directory, or /...\n");
    printf("-----------\n");
    printf(" f[ormat]   [40]                           - turbo format 1541 floppy\n");
@@ -761,9 +803,36 @@ static const char * sd_show(const char * cp437)
 
 static void sd_console_utf8(void)
 {
+    // Nothing to set: sd_printf writes to a Windows console as UTF-16
+}
+
+// printf for lines with names (UTF-8). A Windows console gets them through
+// WriteConsoleW: printf of UTF-8 with console code page 65001 repeats parts of
+// the output with the old msvcrt. Redirected output stays UTF-8
+static void sd_printf(const char * format, ...)
+{
+    char line[1200];
+    va_list ap;
+    va_start(ap, format);
+    vsnprintf(line, sizeof(line), format, ap);
+    va_end(ap);
 #ifdef _WIN32
-    SetConsoleOutputCP(CP_UTF8);
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    DWORD mode;
+    if (GetConsoleMode(out, &mode))
+    {
+        wchar_t wide[1200];
+        int n = MultiByteToWideChar(CP_UTF8, 0, line, -1, wide, 1200);
+        DWORD written;
+        fflush(stdout);
+        if (n > 1)
+        {
+            WriteConsoleW(out, wide, n - 1, &written, NULL);
+        }
+        return;
+    }
 #endif
+    fputs(line, stdout);
 }
 
 // Argument or local name (UTF-8; Windows: ANSI code page) to code page 437
@@ -838,7 +907,13 @@ static int sd_start(const char * cmd)
     memcpy(start, "EFSTART:", 8);
     memcpy(start + 8, cmd, 3);
     start[11] = 0;
-    return serial_write(start, 12) == 12 ? 0 : -1;
+    dbg("send command");
+    if (serial_write(start, 12) != 12)
+    {
+        fprintf(stderr, "the KFF2 takes no data (launcher running? still busy with an earlier command?)\n");
+        return -1;
+    }
+    return 0;
 }
 
 // Skip everything up to the marker A5 'KFFSD' that starts each answer (the rest
@@ -847,6 +922,7 @@ static int sd_sync(void)
 {
     static const unsigned char marker[6] = {0xa5, 'K', 'F', 'F', 'S', 'D'};
     unsigned int got = 0, skipped = 0;
+    dbg("wait for answer");
     while (got < sizeof(marker))
     {
         unsigned char c;
@@ -857,8 +933,14 @@ static int sd_sync(void)
         }
         got = c == marker[got] ? got + 1 : (c == marker[0] ? 1 : 0);
         skipped++;
+        if (skipped == 4096)
+        {
+            printf(" (skipping the rest of an earlier command...)\n");
+            fflush(stdout);
+        }
     }
 
+    dbg("answer there");
     if (skipped > sizeof(marker))
     {
         printf(" (%u bytes of an earlier command skipped)\n", skipped - (unsigned)sizeof(marker));
@@ -998,7 +1080,7 @@ static int sd_get(const char * path_native, const char * local)
 
     uint32_t size = sd_get_u32(head);
     sd_console_utf8();
-    printf(" - SD:%s -> %s (%u bytes)\n", path_native, local ? local : sd_show(sd_name), (unsigned)size);
+    sd_printf(" - SD:%s -> %s (%u bytes)\n", path_native, local ? local : sd_show(sd_name), (unsigned)size);
 
     FILE *fp = local ? fopen(local, "wb") : sd_fopen_local(sd_name);
     static unsigned char block[SD_BLOCK];
@@ -1088,13 +1170,13 @@ static int sd_dir(int recursive, const char * path)
 
         if (type == 1)
         {
-            printf("      <DIR>  %s/\n", sd_show(name));
+            sd_printf("      <DIR>  %s/\n", sd_show(name));
             dirs++;
         }
         else
         {
             uint32_t size = sd_get_u32(head);
-            printf("%8u KB  %s\n", (unsigned)((size + 1023) / 1024), sd_show(name));
+            sd_printf("%8u KB  %s\n", (unsigned)((size + 1023) / 1024), sd_show(name));
             files++;
             bytes += size;
         }
@@ -1238,12 +1320,110 @@ static int sd_put_files(int argc, char * argv[])
     return errors ? 1 : 0;
 }
 
+// u[sbtest] [KB] [chunk]: measuring aid, the KFF2 sends counter words as fast
+// as it can; ef3usb reads them in chunks of the given size and checks them
+static int sd_usbtest(unsigned long kb, unsigned long chunk)
+{
+    uint32_t size = (uint32_t)kb * 1024;
+    unsigned char head[4];
+    sd_put_u32(head, size);
+    if (chunk < 1 || chunk > 65536)
+    {
+        chunk = 64;
+    }
+
+    printf(" - USB test: %lu KB, read in chunks of %lu bytes\n", kb, chunk);
+    if (sd_start("TST") || serial_write(head, 4) != 4 || sd_sync() || sd_status("test"))
+    {
+        return 1;
+    }
+
+    unsigned char *buf = malloc(size + 4);
+    time_t t0 = time(NULL);
+    uint32_t got = 0;
+    while (got < size)
+    {
+        uint32_t want = size - got < chunk ? size - got : chunk;
+        if (!serial_wait(3000))
+        {
+            printf(" no more data after %u bytes\n", (unsigned)got);
+            break;
+        }
+        int n = serial_read(buf + got, want);
+        if (n <= 0)
+        {
+            break;
+        }
+        got += n;
+    }
+    long secs = (long)(time(NULL) - t0);
+
+    // Compare with the counter; after an error find the counter again
+    int errors = 0;
+    uint32_t pos = 0, expect = 0;
+    while (pos + 4 <= got && errors < 20)
+    {
+        uint32_t w = sd_get_u32(buf + pos);
+        if (w == expect)
+        {
+            pos += 4;
+            expect++;
+            continue;
+        }
+
+        errors++;
+        printf(" error at byte %u (word %u): got %08x", (unsigned)pos, (unsigned)expect, (unsigned)w);
+        // Search: the next 4 words in a row, at any byte offset ahead
+        uint32_t found = 0;
+        for (uint32_t p = pos + 1; p + 16 <= got && !found; p++)
+        {
+            uint32_t v = sd_get_u32(buf + p);
+            if (v > expect - 64 && v < expect + 100000 && sd_get_u32(buf + p + 4) == v + 1 &&
+                sd_get_u32(buf + p + 8) == v + 2 && sd_get_u32(buf + p + 12) == v + 3)
+            {
+                long diff = (long)v * 4 - (long)p;   // stream position of p
+                long lost = diff - ((long)expect * 4 - (long)pos);
+                printf(" -> counter %u again at byte %u: %ld byte(s) %s\n", (unsigned)v, (unsigned)p,
+                       lost < 0 ? -lost : lost, lost < 0 ? "too many" : "missing");
+                pos = p;
+                expect = v;
+                found = 1;
+            }
+        }
+        if (!found)
+        {
+            printf(" -> counter not found again\n");
+            break;
+        }
+    }
+
+    printf(" %u of %u bytes, %d error(s), %ld s", (unsigned)got, (unsigned)size, errors, secs);
+    if (secs)
+    {
+        printf(", %lu KB/s", (unsigned long)(got / 1024 / secs));
+    }
+    printf("\n");
+    free(buf);
+    return errors || got != size;
+}
+
+
 static int sd_command(int argc, char * argv[], int * rc)
 {
     char cmd = argv[2][0];
+    if ((cmd == 'p' || cmd == 'g' || cmd == 'd' || cmd == 'u') && tcp_sock == BAD_SOCK)
+    {
+        port_write_timeout(3000);
+    }
     if (cmd == 'p' && argc >= 4)
     {
         *rc = sd_put_args(argc, argv);
+        return 1;
+    }
+    if (cmd == 'u')
+    {
+        *rc = sd_usbtest(argc > 3 ? strtoul(argv[3], NULL, 0) : 1024,
+                         argc > 4 ? strtoul(argv[4], NULL, 0) : 64);
         return 1;
     }
     if (cmd == 'g' && (argc == 4 || argc == 5))
