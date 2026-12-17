@@ -136,7 +136,7 @@ cleared at start-up; only entries below `swap_count` are read, which
 ### 8 – REU commands
 
 With the drive emulation active, the REU is controlled over the command channel: `R-I`
-(info line), `R-L:name` (load and connect a REU, G64 or D64 image), `R-S[:name]` (save
+(info line), `R-L:name` (load and connect a REU, G64, D64 or D81 image), `R-S[:name]` (save
 back to the connected image or to a new file, `@` overwrites, a path is allowed and the
 folder is created). See `README.md`, REU commands, for the status codes. Unknown `R-`
 commands answer `31,SYNTAX ERROR` like a 1541, and so does a command whose utility
@@ -146,7 +146,9 @@ A G64 loads like a REU image; only its logical length (from the G64 header) is s
 D64 (35/40 tracks, with or without error table) is converted to a G64 when loaded; on
 saving, a G64 that converts without loss is written as `.d64`, otherwise as `.g64`. The
 conversion is the resident utility `g64conv.r.arm`; the firmware only calls it
-(`g64conv.c`, each entry point checked on its own).
+(`g64conv.c`, each entry point checked on its own). A D81 (819 200 bytes, or 822 400 with
+error table) is loaded as it is to the start of the REU and saved as its first 819 200 bytes
+(for RFDC1581, which writes a D81 from the REU to a 1581).
 
 Also fixed: `reu_load_file()` read the 1 MB REU with a u16 length. Small `strrchr` and
 `strncpy` in `runtime.c` (the C library versions pull in a 206 byte `strchr`).

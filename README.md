@@ -113,9 +113,9 @@ of the drive, or a path (`R-S:/IMAGES/GAME.D64`); `R-S` creates the folder if ne
 | Command | Function |
 |---|---|
 | `R-I` | Info, answer in the status channel: `00,KFF2,<version>,<reu>,<reukb>,<dirty>,<length>,<name>`. `reu` 1 = enabled, `dirty` 1 = changed since loading/saving, `length` = G64 length (0 = no G64), `name` = connected image (without path if the line would exceed 80 characters) |
-| `R-L:name` | Load a REU, G64 or D64 image into the REU and connect it (D64 is converted to G64) |
+| `R-L:name` | Load a REU, G64, D64 or D81 image into the REU and connect it (D64 is converted to G64; a D81 is loaded as it is to the start of the REU, for RFDC1581) |
 | `R-S` | Save the REU back to the connected image |
-| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless |
+| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless; with `.d81` the first 819 200 bytes of the REU are saved as D81 |
 | `R-G` | RFDC: build the G64 at the start of the REU from the RFDC capture |
 | `R-A` | RFDC: turn the G64 at the start of the REU into the RFDC capture |
 | `R-N` | RFDC: disk name of the G64 in the REU usable as a file name, answer `00,<NAME>` (`DISK` if there is none) |
@@ -123,7 +123,7 @@ of the drive, or a path (`R-S:/IMAGES/GAME.D64`); `R-S` creates the folder if ne
 
 Status codes: `00` OK, `25` write error, `31` unknown `R-` command or utility g64conv.r.arm
 missing, `34` missing name, `62` file not found (`R-G`: no RFDC capture, `R-A`: no G64),
-`63` file exists, `64` not a REU/G64/D64 file, `74` REU disabled,
+`63` file exists, `64` not a REU/G64/D64/D81 file (a D81 must have 819 200 or 822 400 bytes), `74` REU disabled,
 `75` G64 cannot be saved as D64 without loss. Firmware without these commands answers `00, OK`
 or `73,...` instead of the `R-I` line.
 

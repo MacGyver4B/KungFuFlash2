@@ -882,7 +882,8 @@ static u8 disk_reu_load(const char *name)
     {
         return DISK_STATUS_NOT_FOUND;
     }
-    if (get_file_type(&file_info) != FILE_REU && !is_d64_name(name))
+    if (get_file_type(&file_info) != FILE_REU && !is_d64_name(name) &&
+        !is_d81_name(name))
     {
         return DISK_STATUS_MISMATCH;
     }
@@ -908,8 +909,17 @@ static u8 disk_reu_write(const char *name, u8 mode)
     }
 
     bool d64 = is_d64_name(name);
-    u8 status = d64 ? g64_to_d64(&file) :
-        reu_write_file(&file) ? DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
+    u8 status;
+    if (is_d81_name(name))      // the D81 at the start of the REU (RFDC1581)
+    {
+        status = file_write(&file, reu_mem(), D81_SIZE) == D81_SIZE ?
+            DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
+    }
+    else
+    {
+        status = d64 ? g64_to_d64(&file) :
+            reu_write_file(&file) ? DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
+    }
     bool closed = file_close(&file);
 
     if (d64 && status != DISK_STATUS_OK)
