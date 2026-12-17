@@ -8,8 +8,11 @@
  * loader of the launcher (usbf_replay).
  *
  * Numbers are little endian. Paths are relative to the current directory of
- * the launcher, or absolute with a leading '/'. Status byte: 0 = OK, else an
- * USBF_ERR_ value.
+ * the launcher, or absolute with a leading '/' (code page 437 like FatFs).
+ * Each answer starts with the marker A5 'KFFSD' - the PC skips anything before
+ * it (the rest of an earlier command it stopped reading). Status byte: 0 = OK,
+ * else an USBF_ERR_ value. If the PC stops reading, the firmware gives up
+ * after 2 s.
  *
  * PUT: PC: dir length, dir, name length, name, size (4)  KFF: status
  *      then per block of up to 4096 bytes: PC: data  KFF: status
@@ -72,12 +75,34 @@ static bool usbf_read(void *buffer, size_t size)
     return true;
 }
 
+static bool usbf_gone;      // the PC stopped reading: drop the rest
+
+static void usbf_putc(u8 ch)
+{
+    if (usbf_gone)
+    {
+        return;
+    }
+
+    cyccnt_timer_start();
+    while (!usb_can_putc())
+    {
+        if (cyccnt_timer_elapsed_ms(USBF_TIMEOUT_MS))
+        {
+            usbf_gone = true;
+            return;
+        }
+    }
+
+    usb_putc(ch);
+}
+
 static void usbf_write(const void *buffer, size_t size)
 {
     const u8 *ptr = (const u8 *)buffer;
     while (size--)
     {
-        usb_putc(*ptr++);
+        usbf_putc(*ptr++);
     }
 }
 
@@ -128,7 +153,7 @@ static void usbf_put(void)
     }
     if (len + strlen(name) >= USBF_PATH_SIZE)
     {
-        usb_putc(USBF_ERR_PATH);
+        usbf_putc(USBF_ERR_PATH);
         return;
     }
     strcpy(path + len, name);
@@ -136,10 +161,10 @@ static void usbf_put(void)
     FIL file;
     if (!file_open(&file, path, FA_WRITE|FA_CREATE_ALWAYS))
     {
-        usb_putc(USBF_ERR_OPEN);
+        usbf_putc(USBF_ERR_OPEN);
         return;
     }
-    usb_putc(0);
+    usbf_putc(0);
 
     u8 status = 0;
     for (u32 done = 0; done < size; )
@@ -158,7 +183,7 @@ static void usbf_put(void)
         }
 
         done += block;
-        usb_putc(status);
+        usbf_putc(status);
     }
 
     if (status != USBF_ERR_TIMEOUT && !usbf_read(&pc_sum, 4))
@@ -178,7 +203,7 @@ static void usbf_put(void)
 
     if (status != USBF_ERR_TIMEOUT)
     {
-        usb_putc(status);
+        usbf_putc(status);
     }
 }
 
@@ -193,12 +218,12 @@ static void usbf_get(void)
     FIL file;
     if (!file_open(&file, path, FA_READ))
     {
-        usb_putc(USBF_ERR_OPEN);
+        usbf_putc(USBF_ERR_OPEN);
         return;
     }
 
     u32 size = f_size(&file), sum = 0;
-    usb_putc(0);
+    usbf_putc(0);
     usbf_write_u32(size);
 
     for (u32 done = 0; done < size; )
@@ -213,6 +238,10 @@ static void usbf_get(void)
         sum = usbf_sum(USBF_DATA, block, sum);
         usbf_write(USBF_DATA, block);
         done += block;
+        if (usbf_gone)
+        {
+            break;
+        }
 
         u8 ack;
         if (!usbf_getc(&ack) || ack)
@@ -239,7 +268,7 @@ static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
     }
 
     size_t len = strlen(path);
-    while (f_readdir(&dir, &info) == FR_OK && info.fname[0])
+    while (!usbf_gone && f_readdir(&dir, &info) == FR_OK && info.fname[0])
     {
         if (info.fname[0] == '.' || (info.fattrib & (AM_HID|AM_SYS)))
         {
@@ -267,9 +296,9 @@ static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
         size_t shown_len = strlen(shown);
 
         bool is_dir = (info.fattrib & AM_DIR) != 0;
-        usb_putc(is_dir ? 1 : 0);
+        usbf_putc(is_dir ? 1 : 0);
         usbf_write_u32(is_dir ? 0 : (u32)info.fsize);
-        usb_putc((u8)shown_len);
+        usbf_putc((u8)shown_len);
         usbf_write(shown, shown_len);
 
         if (is_dir && recursive && depth < USBF_DIR_DEPTH)
@@ -305,18 +334,18 @@ static void usbf_dir(void)
     DIR dir;
     if (f_opendir(&dir, path) != FR_OK)
     {
-        usb_putc(USBF_ERR_OPEN);
+        usbf_putc(USBF_ERR_OPEN);
         return;
     }
     f_closedir(&dir);
-    usb_putc(0);
+    usbf_putc(0);
 
     // Names below the listed directory: cut its path and the '/' after it
     size_t prefix = strlen(path);
     u8 status = usbf_dir_list(path, prefix, flags & 1, 0);
 
-    usb_putc(0xff);
-    usb_putc(status);
+    usbf_putc(0xff);
+    usbf_putc(status);
 }
 
 // The PC sent something while the launcher runs. Our commands are handled
@@ -347,20 +376,16 @@ static bool usbf_command(void)
 
     if (len == sizeof(usbf_replay_buf) && buf[11] == 0)
     {
+        static const u8 marker[6] = {0xa5, 'K', 'F', 'F', 'S', 'D'};
         const char *cmd = (const char *)buf + 8;
-        if (memcmp(cmd, "PUT", 3) == 0)
+        void (*handler)(void) = !memcmp(cmd, "PUT", 3) ? usbf_put :
+                                !memcmp(cmd, "GET", 3) ? usbf_get :
+                                !memcmp(cmd, "DIR", 3) ? usbf_dir : NULL;
+        if (handler)
         {
-            usbf_put();
-            return true;
-        }
-        if (memcmp(cmd, "GET", 3) == 0)
-        {
-            usbf_get();
-            return true;
-        }
-        if (memcmp(cmd, "DIR", 3) == 0)
-        {
-            usbf_dir();
+            usbf_gone = false;
+            usbf_write(marker, sizeof(marker));
+            handler();
             return true;
         }
     }
