@@ -17,6 +17,8 @@
 #include <errno.h>
 #include <termios.h>
 #include <sys/select.h>
+#include <sys/stat.h>
+#include <glob.h>
 #include <sys/socket.h>
 #include <netdb.h>
 #include <netinet/in.h>
@@ -647,6 +649,7 @@ void printusage(const char * executable)
    printf(" d[ir]      file.d64|d81|d71               - display dir of file and check it\n");
    printf("----------- SD card of the Kung Fu Flash 2 (launcher running): \n");
    printf(" p[ut]      file [dir]                     - copy file to the SD card\n");
+   printf(" p[ut]      [-d dir] file|pattern ...      - copy files (* and ?) to the SD card\n");
    printf(" g[et]      path [file]                    - copy file from the SD card\n");
    printf(" d[ir]      sd|sdr [dir]                   - list (sdr: with subdirs)\n");
    printf("            paths relative to the launcher directory, or /...\n");
@@ -1097,12 +1100,114 @@ static int sd_dir(int recursive, const char * path)
 }
 
 // p, g and d sd|sdr - true if argv was one of them (result in *rc)
+// Put one file or all files that match a pattern (* and ?), returns the error count
+static int sd_put_pattern(const char * pattern, const char * dir, int * count)
+{
+    if (!strpbrk(pattern, "*?"))
+    {
+        (*count)++;
+        return sd_put(pattern, dir) ? 1 : 0;
+    }
+
+    // Directory part of the pattern, the found names have none
+    char path[1024];
+    size_t dlen = strlen(pattern);
+    while (dlen && pattern[dlen-1] != '/' && pattern[dlen-1] != '\\' && pattern[dlen-1] != ':')
+    {
+        dlen--;
+    }
+
+    int errors = 0, found = 0;
+#ifdef _WIN32
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(pattern, &fd);
+    if (h != INVALID_HANDLE_VALUE)
+    {
+        do
+        {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+            {
+                continue;
+            }
+            snprintf(path, sizeof(path), "%.*s%s", (int)dlen, pattern, fd.cFileName);
+            found++;
+            (*count)++;
+            errors += sd_put(path, dir) ? 1 : 0;
+        }
+        while (FindNextFileA(h, &fd));
+        FindClose(h);
+    }
+#else
+    glob_t g;
+    if (glob(pattern, 0, NULL, &g) == 0)
+    {
+        for (size_t i = 0; i < g.gl_pathc; i++)
+        {
+            struct stat st;
+            if (stat(g.gl_pathv[i], &st) || S_ISDIR(st.st_mode))
+            {
+                continue;
+            }
+            found++;
+            (*count)++;
+            errors += sd_put(g.gl_pathv[i], dir) ? 1 : 0;
+        }
+        globfree(&g);
+    }
+#endif
+    (void)path;
+    if (!found)
+    {
+        fprintf(stderr, "no file matches %s\n", pattern);
+        errors++;
+    }
+    return errors;
+}
+
+// p file [dir]  or  p [-d dir] file|pattern ...
+static int sd_put_args(int argc, char * argv[])
+{
+    const char *dir = "";
+    int first = 3;
+    if (argc > 4 && !strcmp(argv[3], "-d"))
+    {
+        dir = argv[4];
+        first = 5;
+    }
+    else if (argc == 5 && !strpbrk(argv[3], "*?") && !strpbrk(argv[4], "*?"))
+    {
+        return sd_put(argv[3], argv[4]);       // p file dir
+    }
+    else if (argc > 5)
+    {
+        fprintf(stderr, "several files: give the target directory with -d dir\n");
+        return 1;
+    }
+
+    if (first >= argc)
+    {
+        fprintf(stderr, "no file given\n");
+        return 1;
+    }
+
+    int errors = 0, count = 0;
+    for (int i = first; i < argc; i++)
+    {
+        errors += sd_put_pattern(argv[i], dir, &count);
+    }
+    if (count > 1)
+    {
+        printf("\n %d file(s) put, %d error(s)\n", count, errors);
+    }
+    return errors ? 1 : 0;
+}
+
 static int sd_command(int argc, char * argv[], int * rc)
 {
     char cmd = argv[2][0];
-    if (cmd == 'p' && (argc == 4 || argc == 5))
+    if (cmd == 'p' && argc >= 4)
     {
-        *rc = sd_put(argv[3], argc == 5 ? argv[4] : "");
+        *rc = sd_put_args(argc, argv);
         return 1;
     }
     if (cmd == 'g' && (argc == 4 || argc == 5))
@@ -1137,7 +1242,7 @@ int main(int argc, char *argv[])
 
   char p00start[8] = "C64File\0";
 
-  printf("EF3 USB Client v1.93.3 - Kung Fu Flash version (SD card, TCP)\n");
+  printf("EF3 USB Client v1.93.4 - Kung Fu Flash version (SD card, TCP)\n");
   if (argc < 3)
   {
         printusage(argv[0]);
