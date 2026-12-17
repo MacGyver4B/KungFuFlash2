@@ -144,6 +144,7 @@ static unsigned int hle_wait(unsigned int events, u64 until_clk)
 // Give control to VICE until something happens that the firmware may be
 // waiting for. A running firmware timer limits the wait
 static void hle_usb_flush(void);
+static void usb_flush(void) { hle_usb_flush(); }
 
 static void hle_yield(void)
 {
