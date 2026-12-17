@@ -143,9 +143,23 @@ static unsigned int hle_wait(unsigned int events, u64 until_clk)
 
 // Give control to VICE until something happens that the firmware may be
 // waiting for. A running firmware timer limits the wait
+static void hle_usb_flush(void);
+
 static void hle_yield(void)
 {
-    hle_wait(HLE_EVENTS|KFF2HLE_EV_TIMER, hle_timer_deadline);
+    // With USB the firmware looks for data from the PC at least every 10 ms
+    u64 until = hle_timer_deadline;
+    if (HOST->usb_read)
+    {
+        hle_usb_flush();
+        u64 usb = hle_clk() + hle_ms_to_clk(10);
+        if (!until || usb < until)
+        {
+            until = usb;
+        }
+    }
+
+    hle_wait(HLE_EVENTS|KFF2HLE_EV_TIMER, until);
 }
 
 /******************************************************************************
@@ -474,30 +488,74 @@ static inline bool kff_por_reset(void)
 }
 
 /******************************************************************************
-* USB, USART and flash: not available
+* USB: the host (VICE) connects it, e.g. to a TCP port; USART and flash: not
+* available
 ******************************************************************************/
+static u8 hle_usb_rx[64], hle_usb_tx[64];
+static int hle_usb_rx_len, hle_usb_rx_pos, hle_usb_tx_len;
+
+static void hle_usb_flush(void)
+{
+    if (hle_usb_tx_len)
+    {
+        HOST->usb_write(hle_usb_tx, hle_usb_tx_len);
+        hle_usb_tx_len = 0;
+    }
+}
+
 static void usb_disable(void)
 {
 }
 
-static inline bool usb_gotc(void)
+// Data from the PC? Without data 1 ms of emulated time passes, so loops
+// that wait for data with a timeout (cyccnt) end
+static bool usb_gotc(void)
 {
+    if (hle_usb_rx_pos < hle_usb_rx_len)
+    {
+        return true;
+    }
+    if (!HOST->usb_read)
+    {
+        return false;
+    }
+
+    hle_usb_flush();
+    hle_usb_rx_pos = 0;
+    hle_usb_rx_len = HOST->usb_read(hle_usb_rx, sizeof(hle_usb_rx));
+    if (hle_usb_rx_len > 0)
+    {
+        return true;
+    }
+
+    hle_usb_rx_len = 0;
+    hle_wait(HLE_EVENTS|KFF2HLE_EV_TIMER, hle_clk() + hle_ms_to_clk(1));
     return false;
 }
 
-static inline char usb_getc(void)
+static char usb_getc(void)
 {
-    return 0;
+    while (!usb_gotc());
+    return (char)hle_usb_rx[hle_usb_rx_pos++];
 }
 
 static inline bool usb_can_putc(void)
 {
-    return false;
+    return HOST->usb_write != NULL;
 }
 
-static inline void usb_putc(char c)
+static void usb_putc(char c)
 {
-    (void)c;
+    if (!HOST->usb_write)
+    {
+        return;
+    }
+
+    hle_usb_tx[hle_usb_tx_len++] = (u8)c;
+    if (hle_usb_tx_len == sizeof(hle_usb_tx))
+    {
+        hle_usb_flush();
+    }
 }
 
 static char hle_log_line[256];

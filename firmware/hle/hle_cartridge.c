@@ -158,6 +158,11 @@ static inline void ef3_putc(u8 c)
     (void)c;
 }
 
+static inline bool ef3_can_putc(void)
+{
+    return true;
+}
+
 /******************************************************************************
 * Cartridges: VICE emulates them (cartridge_attach)
 ******************************************************************************/
