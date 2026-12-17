@@ -270,6 +270,20 @@ static void usb_putc(char ch)
     utx_wait = false;
 }
 
+// The send chain runs on the endpoint events (each finished packet starts the
+// next one). Start it again when no packet is on its way but bytes wait
+static void cdc_rx_tx(usbd_device *dev, u8 event, u8 ep);
+
+static void usb_tx_kick(void)
+{
+    NVIC_DisableIRQ(OTG_HS_IRQn);
+    if (utx_pos && !(EPIN(CDC_TXD_EP & 0x7f)->DIEPCTL & USB_OTG_DIEPCTL_EPENA))
+    {
+        cdc_rx_tx(&udev, usbd_evt_eptx, CDC_TXD_EP);
+    }
+    NVIC_EnableIRQ(OTG_HS_IRQn);
+}
+
 // Wait until the PC has taken all bytes (at most 200 ms)
 static void usb_flush(void)
 {
