@@ -277,6 +277,12 @@ static bool reu_write_d64(FIL *file)
     return g64_to_d64(file) == DISK_STATUS_OK;
 }
 
+static bool reu_write_d81(FIL *file)
+{
+    u32 length = reu_d81_length();
+    return file_write(file, reu_mem(), length) == length;
+}
+
 // Give filename the extension ext. True if it was changed.
 static bool sd_set_extension(char *filename, const char *ext)
 {
@@ -312,14 +318,16 @@ static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
-        // A G64 in the REU (e.g. from RFDC) goes to D64 if that is lossless, else G64
+        // A G64 in the REU (e.g. from RFDC) goes to D64 if that is lossless, else G64;
+        // a D81 (RFDC1581) to D81
         const char *ext = reu_image_extension();
         if (sd_set_extension(cfg_file.reu.file, ext))
         {
             flags &= ~SELECT_FLAG_OVERWRITE;    // Other format: new file
         }
         save_updated_file(flags, cfg_file.reu.file, (char *)ext,
-                          ext[0] == 'd' ? reu_write_d64 : reu_write_file);
+                          ext[1] == '6' ? reu_write_d64 :
+                          ext[1] == '8' ? reu_write_d81 : reu_write_file);
     }
     reu_clear_updated();
     save_cfg();

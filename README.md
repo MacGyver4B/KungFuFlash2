@@ -115,7 +115,7 @@ of the drive, or a path (`R-S:/IMAGES/GAME.D64`); `R-S` creates the folder if ne
 | `R-I` | Info, answer in the status channel: `00,KFF2,<version>,<reu>,<reukb>,<dirty>,<length>,<name>`. `reu` 1 = enabled, `dirty` 1 = changed since loading/saving, `length` = G64 length (0 = no G64), `name` = connected image (without path if the line would exceed 80 characters) |
 | `R-L:name` | Load a REU, G64, D64 or D81 image into the REU and connect it (D64 is converted to G64; a D81 is loaded as it is to the start of the REU, for RFDC1581) |
 | `R-S` | Save the REU back to the connected image |
-| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless; with `.d81` the first 819 200 bytes of the REU are saved as D81 |
+| `R-S:name` | Save the REU to a new file and connect it, `R-S:@name` overwrites an existing file. With the extension `.d64` the G64 in the REU is saved as D64, only if lossless; with `.d81` the D81 at the start of the REU is saved (819 200 bytes, 822 400 with the error table if it holds an error) |
 | `R-G` | RFDC: build the G64 at the start of the REU from the RFDC capture |
 | `R-A` | RFDC: turn the G64 at the start of the REU into the RFDC capture |
 | `R-N` | RFDC: disk name of the G64 in the REU usable as a file name, answer `00,<NAME>` (`DISK` if there is none) |
