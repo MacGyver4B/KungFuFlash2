@@ -8,7 +8,8 @@
 #                         utilities/                   (copy to /utilities/ on the SD card:
 #                                                       g64conv.r.arm, dirsort.arm, RFDC)
 #
-# version=... as for make (default 2.XX). STAMP (default: now, YYMMDD-HHMM) is used for
+# version=... as for make (default 2.XX). Scheme 2.<letter><base>: 2 = KFF2, the letter
+# counts our versions (b, c, d ...), the digit is Holger's base version (7) - e.g. 2.c7. STAMP (default: now, YYMMDD-HHMM) is used for
 # the zip name and the RFDC title lines. Output in $OUT (default /tmp/kff2-package),
 # never in the source tree. Needs the tools of firmware/, launcher/ and rfdc/ (arm-none-eabi,
 # cc65, xa, python3) and zip.
