@@ -636,8 +636,20 @@ jt      lda stepcmd,y
         sei
         lda #$07                ; all lines released, VIC bank 0
         sta PA2
+        lda #0                  ; wait for the drive, at most ~12 s (15 cycles per
+        sta wlt                 ; pass, 65536 passes ~1 s) - else it does not answer
+        sta wlt+1
+        lda #12
+        sta wlt+2
 wl      bit PA2                 ; drive ready - DATA low
-        bmi wl
+        bpl tl
+        inc wlt
+        bne wl
+        inc wlt+1
+        bne wl
+        dec wlt+2
+        bne wl
+        jmp wlto
 
 tl      lda #0                  ; buffer ends at $8000 + rest
         sta bp
@@ -677,6 +689,25 @@ tr3     jsr nextrd
         beq tr4
         jmp tl
 tr4     rts
+
+; the drive did not get ready for reading - message, end
+wlto    cli
+        jsr lesbar
+        jsr prt0
+        .byt 13, 18, "THE 1541 DOES NOT ANSWER", 146, 13
+        .byt "SWITCH IT OFF AND ON AGAIN.", 13, 0
+        ldx #0
+wlt1    lda msgx,x
+        beq wlt2
+        jsr CHROUT
+        inx
+        bne wlt1
+wlt2    lda #0
+        sta $c6
+wlt3    jsr GETIN
+        beq wlt3
+        jmp fdone
+wlt     .byt 0, 0, 0
 
 ; one page by M-W (src+1/src+2 source, dsth target page)
 mwone   lda #0
