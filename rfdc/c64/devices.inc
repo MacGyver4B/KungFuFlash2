@@ -10,6 +10,9 @@
 ; 1541 answers "R-I" with a syntax error) and has "1541" in its DOS message
 ; (73 after "UI", e.g. "CBM DOS V2.6 1541"). Other drives (1571, 1581, SD2IEC)
 ; are skipped.
+; KFF2 with an older firmware (no R-I, it answers "00, OK") - if no KFF2
+; answered, "UI" on the load device and on 12; "73,KUNG FU FLASH ..." = such a
+; KFF2. RFDC then works without it (no SD images) and says so.
 
 FA      = $ba
 
@@ -17,30 +20,14 @@ gstart  lda FA
         sta glade
         rts
 
-geraete lda #0
-        sta kdev
-        lda glade               ; load device first
-        cmp #8
-        bcc ge1
-        cmp #31
-        bcs ge1
-        jsr istkff
-        bcc ge2
-ge1     lda #12
-        jsr istkff
-        bcs ge3
-ge2     lda fdev
-        sta kdev
-ge3     lda #8                  ; look for the 1541
+geraete jsr gready              ; drives finished their start-up
+        lda #8                  ; first the 1541 - "UI" on 8-11 (as RFDC1581)
         sta gnr
 ge4     lda gnr
-        jsr istkff
-        bcc ge5                 ; KFF2 - next
-        lda gfehl               ; present, but not a KFF2?
-        bne ge5
-        jsr ist1541             ; and a 1541?
+        sta fdev
+        jsr ist1541
         bcc ge6
-ge5     inc gnr
+        inc gnr
         lda gnr
         cmp #12
         bcc ge4
@@ -48,7 +35,25 @@ ge5     inc gnr
         .byt 18, "NO 1541 ON DEVICE 8-11", 146, 13, 0
         sec
         rts
-ge6     lda gnr
+ge6     lda #0                  ; then the KFF2 - "R-I" on the load device, else on 12
+        sta kdev
+        lda glade
+        cmp #8
+        bcc ge1
+        cmp #31
+        bcs ge1
+        cmp gnr
+        beq ge1
+        jsr istkff
+        bcc ge2
+ge1     lda #12
+        jsr istkff
+        bcc ge2
+        jsr altkff              ; no KFF2 - one with an older firmware?
+        jmp ge3
+ge2     lda fdev
+        sta kdev
+ge3     lda gnr
         sta fdev
         jsr prt
         .byt "1541 ON DEVICE ", 0
@@ -64,6 +69,19 @@ ge7     jsr prt
         .byt 13, 0
         clc
         rts
+
+; --- wait until 3 s after the reset of the C64 (jiffy clock TI). With the KFF2 a
+; program can run 1 s after power-on, while a 1541 still tests its RAM: a drive
+; that sees ATN before its DOS runs misses the ATN edge, holds DATA and the
+; Kernal waits for it forever. Without effect if the C64 has run longer.
+gready  cli
+gr1     lda $a0
+        ora $a1
+        bne gr9
+        lda $a2
+        cmp #180
+        bcc gr1
+gr9     rts
 
 ; --- check device A. Carry clear = KFF2. Else gfehl = 1 not present,
 ; gfehl = 0 present, but not a KFF2.
@@ -90,6 +108,44 @@ ik1     lda dsts,x
 ik8     sec
         rts
 ik9     jsr dclose
+        sec
+        rts
+
+; --- KFF2 with an older firmware on the load device or on 12? Then a note.
+altkff  lda glade
+        cmp #8
+        bcc ak1
+        cmp #31
+        bcs ak1
+        jsr istkfu
+        bcc ak2
+ak1     lda #12
+        jsr istkfu
+        bcs ak9
+ak2     jsr prt
+        .byt "KFF2 FIRMWARE TOO OLD -", 13, "NO SD AND IMAGE FUNCTIONS", 13, 0
+ak9     rts
+
+; --- device A - carry clear = its DOS message after "UI" is "73,KUNG FU FLASH"
+istkfu  sta fdev
+        lda #0
+        sta $90
+        jsr dopen
+        bcs ku9
+        jsr dcmd
+        .byt "UI", 0
+        jsr dclose
+        ldx #15
+ku1     lda dsts,x
+        cmp gkfu,x
+        bne ku8
+        dex
+        bpl ku1
+        clc
+        rts
+ku8     sec
+        rts
+ku9     jsr dclose
         sec
         rts
 
@@ -139,6 +195,7 @@ gq2     pla
         jmp CHROUT
 
 gkff    .byt "00,KFF2,"
+gkfu    .byt "73,KUNG FU FLASH"
 glade   .byt 0
 gnr     .byt 0
 gfehl   .byt 0

@@ -223,14 +223,16 @@ ds2     jsr CLRCHN
 dstat   ldx #15
         jsr CHKIN
         ldy #0
-dt1     jsr CHRIN
+        sty $90                 ; ST - ends the line on EOI, a timeout or no device,
+dt1     jsr CHRIN               ; so a drive without an answer cannot hang RFDC here
         cmp #13
         beq dt2
         cpy #40
-        bcs dt1
+        bcs dt1a
         sta dsts,y
         iny
-        jmp dt1
+dt1a    lda $90
+        beq dt1
 dt2     lda #0
         sta dsts,y
         jsr CLRCHN
