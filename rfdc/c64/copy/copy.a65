@@ -39,8 +39,8 @@ bstart  = $fa
 basend  .word 0
         jmp main             ; $080D - KFFU table for the KFF2 menu (folder utilities)
         .byt "KFFU", 1, 2
-        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC copy", 0
-        .byt "F", "W", "D", "6", "4", "G", "6", "4", "Write to disk (RFDC)", 0
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC1541 copy", 0
+        .byt "F", "W", "D", "6", "4", "G", "6", "4", "Write to disk (RFDC1541)", 0
 
 KGER    = $8200                 ; format part (format.a65 -DKOPIE)
 KSID    = $8203
@@ -394,6 +394,10 @@ fw2     jsr GETIN
         jmp fdone
 fw5     cmp #$20                ; space = another copy, other keys nothing
         beq fw9
+        cmp #$4e                ; N = new source - back to the source question
+        bne fw5s
+        jmp pq0x
+fw5s
         cmp #"S"
         bne fw2
         jsr KKFF
@@ -863,12 +867,12 @@ cpyop   cpy #0
 
 #ifndef MESS
 #ifdef ZEIT
-msgt    .byt "RFDC-ZEIT (TIME PER TRACK, 10 MS)", 13, 13, 0
+msgt    .byt "RFDC1541-ZEIT (TIME PER TRACK, 10 MS)", 13, 13, 0
 #else
-msgt    .byt "RFDC - REU FAST DISK COPY ", STAMP, 13, 13, 0
+msgt    .byt "RFDC1541 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
 #endif
 #else
-msgt    .byt "RFDC-MESS-T3 (NO B, 3 BYTES PER MARK)", 13
+msgt    .byt "RFDC1541-MESS-T3 (NO B, 3 BYTES PER MARK)", 13
         .byt "LAST SECTOR OF EACH TRACK = MEASUREMENT", 13, 13, 0
 #endif
 msgx    .byt 13, "PRESS A KEY TO EXIT", 13, 0
@@ -884,7 +888,7 @@ msgs    .byt "S = SAVE AS IMAGE ON SD", 13, 0
 imgflag .byt 0
 msgw    .byt 13, "DONE. PLEASE REMOVE THE DISK!", 13, 0
 msga    .byt 13, 18, "TARGET ABORTED", 146, " - THE DATA IS STILL", 13, "IN THE REU.", 13, 0
-msgn    .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13, "RUN/STOP = EXIT", 13, 0
+msgn    .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13, "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
 
         .dsb (256-(*&255))&255, 0
 drvbin  .bin 0,0,"n3drv.bin"

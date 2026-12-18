@@ -28,10 +28,10 @@ The package contains four programs:
   default folder for images.
 
 **Utility menu.** Programs in `/utilities/` carry a small table that the
-KFF2 reads: `rfdc.prg` appears in the utility menu (F3) as *RFDC copy* and
-adds *Write to disk (RFDC)* to the file options (SHIFT+RETURN) of `.D64` and
+KFF2 reads: `rfdc.prg` appears in the utility menu (F3) as *RFDC1541 copy* and
+adds *Write to disk (RFDC1541)* to the file options (SHIFT+RETURN) of `.D64` and
 `.G64` files. `rfdc-format.prg` and `rfdc-deepclean.prg` appear as
-*RFDC format* and *RFDC deep clean*. Nothing has to be set up in the menu.
+*RFDC1541 format* and *RFDC1541 deep clean*. Nothing has to be set up in the menu.
 
 RFDC finds the devices by itself. The KFF2 answers on device 12 and on the
 first free number of 8–11; RFDC uses the first device of 8–11 that is not
@@ -40,7 +40,7 @@ the KFF2 and reports "1541" in its DOS message (73 after `UI`, e.g.
 shows what it found:
 
 ```
-RFDC - REU FAST DISK COPY
+RFDC1541 - REU FAST DISKCOPY
 
 1541 ON DEVICE 8, KFF2 ON 9
 ```
@@ -93,11 +93,13 @@ DONE. PLEASE REMOVE THE DISK!
 
 FOR ANOTHER COPY INSERT A DISK AND
 PRESS SPACE.
+N = NEW SOURCE
 RUN/STOP = EXIT
 S = SAVE AS IMAGE ON SD
 ```
 
 - `SPACE` writes the same copy to another disk. The source is not read again.
+- `N` goes back to `INSERT THE SOURCE DISK` for a new source (or `I` for an image).
 - `S` saves the copy as an image (section 3, KFF2 only).
 - `RUN/STOP` ends RFDC.
 
@@ -166,7 +168,7 @@ In the SD card browser of the KFF2, select a `.D64` or `.G64` file and press
 SHIFT+RETURN. The file menu has one more entry (from the table in `rfdc.prg`):
 
 ```
-Write to disk (RFDC)
+Write to disk (RFDC1541)
 ```
 
 The KFF2 loads the image into the REU and starts `/utilities/rfdc.prg` (a
