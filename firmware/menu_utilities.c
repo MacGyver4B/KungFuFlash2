@@ -230,11 +230,12 @@ __attribute__((noinline)) static u8 util_mount(FILINFO *info)
 * Type 'U' with action 'R': entry in the utility menu (F3) that starts the
 * program.
 * Type 'F' with action 'W': entry in the file options (SHIFT+RETURN) of files
-* with one of the given extensions (D64/G64) that writes the image to a disk
-* with RFDC: the image is loaded into the REU (needs g64conv.r.arm), turned into
-* the RFDC capture (R-A) and a job block is left at RFDC_JOB: "AUTO", drive
-* (0 = the program finds the 1541 itself, never the KFF2), length of the
-* name, name. RFDC_RET keeps the folder and file to return to (R-M).
+* with one of the given extensions that writes the image to a disk with RFDC.
+* A D64/G64 is loaded into the REU (needs g64conv.r.arm) and turned into the
+* RFDC capture (R-A); a D81 (RFDC1581) is loaded as it is. Then a job block is
+* left at RFDC_JOB (D81: RFDC81_JOB): "AUTO", drive (0 = the program finds the
+* drive itself, never the KFF2), length of the name, name. RFDC_RET (D81:
+* RFDC81_RET) keeps the folder and file to return to (R-M).
 * Other types and actions are skipped.
 ******************************************************************************/
 #define UPRG_HEAD       14              // $080D - $0801 + 2 (load address)
@@ -359,8 +360,26 @@ static u8 uprg_start(void)
     return CMD_WAIT_SYNC;
 }
 
-// Action 'W': the selected D64/G64 (image, in the current directory) into the
-// REU as RFDC capture, job block, then start the program no
+// Load a D64/G64 into the REU as RFDC capture, true if it holds any track
+static bool uprg_load_g64(const char *image, u8 *status)
+{
+    *status = reu_load_named(image);
+    if (*status == DISK_STATUS_OK)
+    {
+        *status = rfdc_g64_to_cap();
+    }
+
+    const u8 *reu = reu_mem();
+    bool any = false;
+    for (u8 track=1; track<=40; track++)
+    {
+        any |= reu[RFDC_INFO + RFDC_INFO_USED + track] != 0;
+    }
+    return any;
+}
+
+// Action 'W': the selected image (in the current directory) into the REU -
+// D64/G64 as RFDC capture, D81 as it is - job block, then start the program no
 static u8 uprg_write_image(u8 no, const char *image)
 {
     if (!reu_enabled())
@@ -368,17 +387,16 @@ static u8 uprg_write_image(u8 no, const char *image)
         return handle_unsupported_ex("Write to disk", "REU disabled (F5)", image);
     }
 
-    u8 status = reu_load_named(image);
-    if (status == DISK_STATUS_OK)
+    bool d81 = is_d81_name(image);
+    u8 status;
+    bool usable = true;
+    if (d81)
     {
-        status = rfdc_g64_to_cap();
+        status = reu_load_named(image);     // any 819200/822400 byte file
     }
-
-    u8 *reu = reu_mem();
-    bool any = false;
-    for (u8 track=1; track<=40; track++)
+    else
     {
-        any |= reu[RFDC_INFO + RFDC_INFO_USED + track] != 0;
+        usable = uprg_load_g64(image, &status);
     }
 
     if (status == DISK_STATUS_UNSUPPORTED)
@@ -386,14 +404,24 @@ static u8 uprg_write_image(u8 no, const char *image)
         return handle_unsupported_ex("Write to disk",
             "Utility g64conv.r.arm missing in folder utilities", image);
     }
-    if (status != DISK_STATUS_OK || !any)
+    if (status != DISK_STATUS_OK || !usable)
     {
-        return handle_unsupported_ex("Write to disk", "Not a usable D64/G64 image", image);
+        return handle_unsupported_ex("Write to disk",
+            d81 ? "Not a usable D81 image" : "Not a usable D64/G64 image", image);
     }
     reu_clear_updated();
 
-    // Job block: drive 0 - the program finds the 1541 itself
-    u8 *job = reu + RFDC_JOB;
+    u8 *reu = reu_mem();
+    if (!d81)
+    {
+        // no job of an earlier D81 left (R-M would not look there for a G64,
+        // but RFDC1581 would find it)
+        memset(reu + RFDC81_JOB, 0, RFDC_JOB_SIZE);
+        memset(reu + RFDC81_RET, 0, RFDC_RET_SIZE);
+    }
+
+    // Job block: drive 0 - the program finds the drive itself
+    u8 *job = reu + (d81 ? RFDC81_JOB : RFDC_JOB);
     memset(job, 0, RFDC_JOB_SIZE);
     memcpy(job, "AUTO", 4);
     u8 len = 0;
@@ -404,7 +432,7 @@ static u8 uprg_write_image(u8 no, const char *image)
     job[5] = len;
 
     // Folder and file to return to (R-M): "RET", path, 0, file, 0
-    u8 *ret = reu + RFDC_RET;
+    u8 *ret = reu + (d81 ? RFDC81_RET : RFDC_RET);
     memset(ret, 0, RFDC_RET_SIZE);
     size_t path_len = strlen(cfg_file.path), file_len = strlen(image);
     if (3 + path_len + 1 + file_len + 1 <= RFDC_RET_SIZE)
