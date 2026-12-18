@@ -1223,6 +1223,33 @@ static u32 reu_g64_length(void)
     return length;
 }
 
+#define D81_SIZE        819200  // 80 tracks x 40 sectors
+#define D81_SIZE_ERRORS 822400  // with error table (1 byte per sector)
+#define D81_HEADER      399360  // track 40 sector 0
+
+// True if the REU starts with a D81 image (RFDC1581): the header block on
+// track 40 sector 0 carries the format marks 'D' and "3D"
+static bool reu_is_d81(void)
+{
+    const u8 *hdr = reu_mem() + D81_HEADER;
+    return hdr[0x02] == 'D' && hdr[0x19] == '3' && hdr[0x1a] == 'D';
+}
+
+// Length of the D81 at the start of the REU: with the error table that follows
+// the image if it holds an error (an entry other than 1), otherwise without
+static u32 reu_d81_length(void)
+{
+    const u8 *errors = reu_mem() + D81_SIZE;
+    for (u32 i=0; i<D81_SIZE_ERRORS-D81_SIZE; i++)
+    {
+        if (errors[i] != 1)
+        {
+            return D81_SIZE_ERRORS;
+        }
+    }
+    return D81_SIZE;
+}
+
 // Number of bytes to write when saving the REU: the G64 length if the REU
 // holds a G64 image, otherwise the full REU size
 static u32 reu_image_length(void)
@@ -1234,12 +1261,12 @@ static u32 reu_image_length(void)
 static bool g64_is_lossless(void);
 
 // File extension for a REU image file: a G64 in the REU is saved as D64
-// if that is lossless, otherwise as G64
+// if that is lossless, otherwise as G64; a D81 (RFDC1581) as D81
 static const char * reu_image_extension(void)
 {
     if (!reu_g64_length())
     {
-        return "reu";
+        return reu_is_d81() ? "d81" : "reu";
     }
     return g64_is_lossless() ? "d64" : "g64";
 }

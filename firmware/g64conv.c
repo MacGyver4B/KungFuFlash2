@@ -94,9 +94,6 @@ static bool is_d81_name(const char *name)
            (name[len-3] | 0x20) == 'd' && name[len-2] == '8' && name[len-1] == '1';
 }
 
-#define D81_SIZE        819200  // 80 tracks x 40 sectors
-#define D81_SIZE_ERRORS 822400  // with error table
-
 // Load an REU image by name: D64 is converted to G64 (needs g64conv.r.arm), a D81
 // (RFDC1581) is loaded as it is to the start of the REU, everything else is loaded as it is.
 // Returns a DISK_STATUS_*.
@@ -116,6 +113,10 @@ static u8 reu_load_named(const char *name)
             return DISK_STATUS_MISMATCH;
         }
         reu_load_file(&file);
+        if (size == D81_SIZE)   // no error table: all sectors OK (1), not old REU content
+        {
+            memset(reu_mem() + D81_SIZE, 1, D81_SIZE_ERRORS - D81_SIZE);
+        }
         return DISK_STATUS_OK;
     }
 

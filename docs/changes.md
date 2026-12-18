@@ -148,7 +148,10 @@ saving, a G64 that converts without loss is written as `.d64`, otherwise as `.g6
 conversion is the resident utility `g64conv.r.arm`; the firmware only calls it
 (`g64conv.c`, each entry point checked on its own). A D81 (819 200 bytes, or 822 400 with
 error table) is loaded as it is to the start of the REU and saved as its first 819 200 bytes
-(for RFDC1581, which writes a D81 from the REU to a 1581).
+(for RFDC1581, which writes a D81 from the REU to a 1581). When the launcher asks to save a changed REU (after a reset), a D81 at the start of the
+REU (header block on track 40 sector 0 with the marks `D` and `3D`) is offered as `.d81`, like a
+G64 as `.d64`; the error table that follows the image (RFDC1581 writes it, `R-L` of a D81 without
+one fills it with 1 = no error) is saved with it only if it holds an error.
 
 Also fixed: `reu_load_file()` read the 1 MB REU with a u16 length. Small `strrchr` and
 `strncpy` in `runtime.c` (the C library versions pull in a 206 byte `strchr`).

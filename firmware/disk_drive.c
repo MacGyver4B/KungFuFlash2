@@ -912,7 +912,8 @@ static u8 disk_reu_write(const char *name, u8 mode)
     u8 status;
     if (is_d81_name(name))      // the D81 at the start of the REU (RFDC1581)
     {
-        status = file_write(&file, reu_mem(), D81_SIZE) == D81_SIZE ?
+        u32 length = reu_d81_length();
+        status = file_write(&file, reu_mem(), length) == length ?
             DISK_STATUS_OK : DISK_STATUS_WRITE_ERROR;
     }
     else
