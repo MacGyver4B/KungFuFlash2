@@ -1,0 +1,469 @@
+; rfr2.a65 - RFDC1581 read, way 2 (reading and sending interleaved), drive side ($0300).
+; Per track side - Read Address, then the 10 sectors in disk order - each sector = 32 frames of
+; 16 WD bytes; every frame also sends a packet of 8 bytes if the C64 is ready (frm). Between the
+; sectors and after the side - packets without reads (fsn) - ring buffer $1000-$1FFF, pair tables
+; T0-T3 at $0C00. Then a status block (3 packets); a read error -> the side once more.
+PB      = $4001
+CIAPA   = $4000
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+SDR     = $400c
+ICR     = $400d
+CRA     = $400e
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+T0      = $0c00
+T1      = $0d00
+T2      = $0e00
+T3      = $0f00
+FS      = $20
+LT      = 7
+#ifndef NSIDE
+#define NSIDE 160
+#endif
+#ifndef GAPF
+#define GAPF 4
+#endif
+
+rp      = $a0                   ; +1
+rpo     = $a2                   ; +1
+snl     = $a4
+snh     = $a5
+nsl     = $a6
+nsh     = $a7
+sum     = $a8
+sumn    = $a9
+msk     = $aa
+rdy     = $ab
+tmp15   = $ac
+side    = $ad
+trk     = $ae
+curtrk  = $af
+head    = $b0
+nsec    = $b1
+try     = $b2
+ocra    = $b3
+oddrb   = $b4
+i       = $b5
+fcnt    = $b6
+gcnt    = $b7
+sp0     = $b8                   ; +1 start of the sector in the ring
+slow    = $ba                   ; fallback read mode for this pass (after Lost Data)
+perm    = $bb                   ; fallback for the rest of the disk
+nfail   = $bc                   ; tracks where only the fallback read worked
+
+        * = $0300
+start   sei
+        ldx #$1f
+sz      lda $a0,x
+        sta zs,x
+        dex
+        bpl sz
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldx #0                  ; pair tables from ENC
+mt      lda ENC,x
+        asl
+        and #$0a
+        ora #FS
+        sta T0,x
+        lda ENC,x
+        and #$0a
+        ora #FS
+        sta T1,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T2,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T3,x
+        inx
+        bne mt
+        lda CRA
+        sta ocra
+        lda DDRB
+        sta oddrb
+        ora #FS
+        sta DDRB
+        lda #FS
+        sta PB
+        lda #LT
+        sta TALO
+        lda #0
+        sta TAHI
+        lda #$51
+        sta CRA
+        lda #$ff
+        sta SDR
+        lda CIAPA
+        and #$fb                ; motor on
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+        lda #0
+        sta side
+        sta trk
+        lda #1
+        sta head
+        lda #$ff
+        sta curtrk
+        lda #0
+        sta slow
+        sta perm
+        sta nfail
+
+nside   lda #0
+        sta try
+rside   lda trk                 ; seek if needed
+        cmp curtrk
+        beq ns1
+        sta WDD
+        sta curtrk
+        lda #$19
+        jsr wdcmd
+ns1     lda CIAPA               ; head - PA bit 0 = 0 - head 1
+        and #$fe
+        ldx head
+        bne nh1
+        ora #$01
+nh1     sta CIAPA
+        jsr rdid                ; next ID - the sector after it is read first
+        lda #$00                ; ring, send and checksum from the start
+        sta rp
+        sta rpo
+        sta snl
+        sta sp0
+        sta nsl
+        sta nsh
+        sta sum
+        sta i
+        lda #$10
+        sta rp+1
+        sta rpo+1
+        sta snh
+        sta sp0+1
+rsec    ldx i
+        lda nsec
+        sta order,x
+        sta WDS
+        lda #$80                ; read sector
+        sta WDC
+        jsr dly
+pw0     lda #32
+        sta fcnt
+        lda slow                ; fallback mode - plain read loop, sending only between sectors
+        beq pw
+        jmp slrd
+pw      lda WDC                 ; DRQ? (four tight checks, then busy)
+        and #$02
+        bne go
+        lda WDC
+        and #$02
+        bne go
+        lda WDC
+        and #$02
+        bne go
+        lda WDC
+        and #$02
+        bne go
+        lda WDC
+        lsr
+        bcs pw
+        jmp serr                ; not busy any more - error
+go      jsr frm
+        dec fcnt
+        bne pw
+wb      lda WDC                 ; CRC bytes
+        lsr
+        bcs wb
+        ldy #15                 ; byte 15 of the last frame
+        lda tmp15
+        sta (rpo),y
+send0   ldx i
+        lda WDC
+        and #$1c
+        sta stat,x
+        clc                     ; next sector start in the ring
+        lda sp0+1
+        adc #2
+        and #$0f
+        ora #$10
+        sta sp0+1
+        sta rp+1
+        sta rpo+1
+        lda #0
+        sta rp
+        sta rpo
+        inc nsec
+        lda nsec
+        cmp #11
+        bcc rs1
+        lda #1
+        sta nsec
+rs1     inc i
+        lda i
+        cmp #10
+        bcc rs2
+        jmp sdone
+rs2     jsr space               ; room in the ring for this sector?
+        bcs rsok
+fw1     lda PB                  ; no - send until there is (packet only if the C64 is ready)
+        and #$04
+        beq fw2
+        jsr fsn
+fw2     jsr space
+        bcc fw1
+        ldx i                   ; the sector comes at any time now - no gap packets
+        lda nsec
+        sta order,x
+        sta WDS
+        lda #$80
+        sta WDC
+        jsr dly
+        jmp pw0
+rsok    ldx i                   ; next read command now, packets in the gap
+        lda nsec
+        sta order,x
+        sta WDS
+        lda #$80
+        sta WDC
+        lda #GAPF               ; packets in the sector gap
+        sta gcnt
+gp      jsr fsn                 ; always - same length with or without a C64 (packet only if ready)
+        ldx #17                 ; to 1024 cycles per frame - the C64 needs that long per packet
+gpf     dex
+        bne gpf
+        dec gcnt
+        bne gp
+#ifdef GPAD
+        ldx #GPAD               ; measurement - extra wait after the gap frames (5 cycles each)
+gpd     dex
+        bne gpd
+#endif
+        jsr dly
+        jmp pw0
+
+; ---- fallback read (after Lost Data in a frame) - the sector in a plain loop into its ring slot,
+; any disk speed; no packets during the sector
+slrd    lda #0
+        sta rpo
+        lda sp0+1
+        sta rpo+1
+        ldx #2                  ; two pages
+        ldy #0
+sl1     lda WDC
+        lsr
+        bcc sl9                 ; not busy any more - error
+        lsr
+        bcc sl1                 ; no DRQ yet
+        lda WDD
+        sta (rpo),y
+        iny
+        bne sl1
+        inc rpo+1
+        dex
+        bne sl1
+sl2     lda WDC                 ; CRC bytes
+        lsr
+        bcs sl2
+        jmp send0
+sl9     jmp serr
+
+; ---- C = 1 if the ring has room for sector i - sectors 0..i fit into the 4096 bytes when
+; nsent * 8 >= (i + 1) * 512 - 4096 (needl/needh per i)
+space   ldx i
+        lda nsh
+        cmp needh,x
+        bne sp9
+        lda nsl
+        cmp needl,x
+sp9     rts
+
+serr    lda WDC                 ; sector error - status, go on with the next sector
+        jmp send0
+
+; ---- side read - the rest of the packets
+sdone   lda nsh
+        cmp #>640
+        bcc sd1
+        lda nsl
+        cmp #<640
+        bcs sd2
+sd1     lda PB
+        and #$04
+        beq sd1
+        jsr fsn
+        jmp sdone
+sd2     lda #$5a                ; status block
+        sta sblk
+        lda #0
+        sta sblk+1
+        ldx #9
+cs1     lda stat,x
+        beq cs2
+        lda try
+        bne cs2
+        lda #$80
+        sta sblk+1
+cs2     dex
+        bpl cs1
+        lda slow                ; Lost Data in a fast pass (disk speed outside the frame window)?
+        bne cs7                 ; then repeat the track in fallback mode
+        ldx #9
+cs4     lda stat,x
+        and #$04
+        bne cs6
+        dex
+        bpl cs4
+        bmi cs5
+cs6     inc slow
+        lda #$80
+        sta sblk+1
+        bne cs5
+cs7     lda perm                ; fallback pass after a failed fast one - without errors?
+        bne cs5
+        ldx #9
+cs8     lda stat,x
+        bne cs5
+        dex
+        bpl cs8
+        inc nfail               ; the third such track - fallback for the rest of the disk
+        lda nfail
+        cmp #3
+        bcc cs5
+        inc perm
+cs5     lda sum
+        sta sblk+2
+        ldx #9
+cs3     lda order,x
+        sta sblk+3,x
+        lda stat,x
+        sta sblk+13,x
+        dex
+        bpl cs3
+        lda #$a5
+        sta sblk+23
+        lda #<sblk
+        jsr spkt
+        lda #<sblk+8
+        jsr spkt
+        lda #<sblk+16
+        jsr spkt
+        lda sblk+1
+        beq nx
+        inc try
+        jmp rside
+nx      lda perm                ; next track fast again, unless fallback for good
+        bne nx1
+        lda #0
+        sta slow
+nx1     inc side
+        lda side
+        cmp #NSIDE
+        beq fin
+        lda head
+        beq nt1
+        lda #0
+        sta head
+        jmp nside
+nt1     lda #1
+        sta head
+        inc trk
+        jmp nside
+
+spkt    sta snl                 ; one status packet (A = low byte, page of sblk)
+        lda #>sblk
+        sta snh
+sp1     lda PB
+        and #$04
+        beq sp1
+        jmp fsn
+
+fin     lda CIAPA
+        and #$bf
+        sta CIAPA
+        lda #$00
+        sta PB
+        lda ocra
+        and #$ef
+        sta CRA
+        lda #6
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        ldx #$1f
+fz      lda zs,x
+        sta $a0,x
+        dex
+        bpl fz
+        lda #$00
+        sta PB
+        cli
+        rts
+
+rdid    lda #$c0
+        sta WDC
+        jsr dly
+        ldy #0
+ri1     lda WDC
+        lsr
+        bcc ri2
+        lsr
+        bcc ri1
+        lda WDD
+        sta idb,y
+        iny
+        bne ri1
+ri2     lda WDC
+        and #$18
+        bne rdid
+        ldx idb+2
+        inx
+        cpx #11
+        bcc ri3
+        ldx #1
+ri3     stx nsec
+        rts
+
+dly     ldx #8
+dl1     dex
+        bne dl1
+        rts
+wdcmd   sta WDC
+        jsr dly
+wc1     lda WDC
+        lsr
+        bcs wc1
+        rts
+
+#include "frm.inc"
+
+needl   .byt 0, 0, 0, 0, 0, 0, 0, 0, 64, 128
+needh   .byt 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+zs      .dsb 32, 0
+order   .dsb 10, 0
+stat    .dsb 10, 0
+idb     .dsb 8, 0
+        .dsb T0 - *, 0          ; error here = the code has grown into the pair tables
+        .dsb $1000 - *, 0
+sblk    = $0100                 ; status block, bottom of the stack page (8-aligned - the fetch
+                                ; addresses are ora'd, snl | j)
+ENC                             ; uploaded into the ring - the tables are built from it first
+#include "enc.inc"
+end

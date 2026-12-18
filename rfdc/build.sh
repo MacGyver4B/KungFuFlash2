@@ -1,9 +1,9 @@
 #!/bin/sh
-# Build RFDC (needs xa and python3; c1541 from VICE for rfdc.d64).
+# Build RFDC (needs xa and python3; c1541 from VICE for rfdc1541.d64).
 #
-#   ./build.sh          rfdc.prg, rfdc-format.prg, rfdc-deepclean.prg, rfdc.d64
+#   ./build.sh          rfdc1541.prg, rfdc1541-format.prg, rfdc1541-deepclean.prg, rfdc1541.d64
 #   ./build.sh diag     also the diagnostic builds (see README.md, Diagnostic builds):
-#                       rfdc-measure.prg, rfdc-time.prg, rfdc-deepclean-seam.prg,
+#                       rfdc1541-measure.prg, rfdc1541-time.prg, rfdc1541-deepclean-seam.prg,
 #                       dump1541.prg
 #
 # Output in $OUT (default /tmp/rfdc-build), never in the source tree. STAMP
@@ -42,30 +42,30 @@ python3 -I mkw.py > /dev/null           # sendtab.bin, wtab.inc
 
 # C64 programs (the copier contains the format part, built with -DKOPIE)
 x -DKOPIE=1 -o kfmt.bin format.a65
-x -o rfdc.prg copy.a65
-x -DWERKZEUG=1 -o rfdc-format.prg format.a65
-x -DDEEPCLEAN=1 -DWERKZEUG=1 -o rfdc-deepclean.prg format.a65
+x -o rfdc1541.prg copy.a65
+x -DWERKZEUG=1 -o rfdc1541-format.prg format.a65
+x -DDEEPCLEAN=1 -DWERKZEUG=1 -o rfdc1541-deepclean.prg format.a65
 
 if [ "$1" = diag ]; then
     x -DNAHTLOG=1 -o sfn.bin "$R/drive/quickformat.a65"
     size_max sfn.bin $((0x7d0 - 0x300))
     x -DNOWP=1 -DMESS=1 -o w3mess.bin "$R/drive/w3drv.a65"
     size_is w3mess.bin 1440
-    x -DMESS=1 -o rfdc-measure.prg copy.a65
-    x -DZEIT=1 -o rfdc-time.prg copy.a65
-    x -DDEEPCLEAN=1 -DWERKZEUG=1 -DNAHTLOG=1 -o rfdc-deepclean-seam.prg format.a65
+    x -DMESS=1 -o rfdc1541-measure.prg copy.a65
+    x -DZEIT=1 -o rfdc1541-time.prg copy.a65
+    x -DDEEPCLEAN=1 -DWERKZEUG=1 -DNAHTLOG=1 -o rfdc1541-deepclean-seam.prg format.a65
     x -o dump1541.prg dump1541.a65
 fi
 ls -l "$O"/*.prg
 
-# rfdc.d64 - the three tools on one disk
+# rfdc1541.d64 - the three tools on one disk
 C=${C1541:-$(command -v c1541 || true)}
 if [ -n "$C" ]; then
-    rm -f rfdc.d64
-    "$C" -format "rfdc,rf" d64 rfdc.d64 -write rfdc.prg rfdc \
-        -write rfdc-format.prg rfdc-format -write rfdc-deepclean.prg rfdc-deepclean \
-        > /dev/null 2>&1 || { echo "c1541 failed: rfdc.d64" >&2; exit 1; }
-    ls -l rfdc.d64
+    rm -f rfdc1541.d64
+    "$C" -format "rfdc1541,rf" d64 rfdc1541.d64 -write rfdc1541.prg rfdc1541 \
+        -write rfdc1541-format.prg rfdc1541-format -write rfdc1541-deepclean.prg rfdc1541-deepclean \
+        > /dev/null 2>&1 || { echo "c1541 failed: rfdc1541.d64" >&2; exit 1; }
+    ls -l rfdc1541.d64
 else
-    echo "c1541 not found - no rfdc.d64" >&2
+    echo "c1541 not found - no rfdc1541.d64" >&2
 fi

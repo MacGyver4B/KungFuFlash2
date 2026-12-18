@@ -1,0 +1,51 @@
+#!/bin/sh
+# build.sh - RFDC1581 (xa, python3). Output in $OUT (default /tmp/rfdc1581-build).
+#   rfdc1581.prg, rfdc1581-format.prg
+# STAMP (env) - build stamp, default JJMMTT-HHMM now
+set -e
+R=$(cd "$(dirname "$0")" && pwd)
+O=${OUT:-/tmp/rfdc1581-build}
+mkdir -p "$O"
+cd "$O"
+cp "$R"/*.a65 "$R"/*.inc "$R"/*.py .
+printf '#define STAMP "%s"\n' "${STAMP:-$(date +%y%m%d-%H%M)}" > stamp.inc
+x() {
+    xa "$@" > xa.log 2>&1 || true
+    grep -v "Warning - Can't optimize" xa.log || true
+    if grep -qi "error" xa.log; then echo "build error: $*" >&2; exit 1; fi
+}
+# read - drive frames (PAL) and the C64 checksum loop / delay
+python3 -I genf3.py 40 78 pal > /dev/null
+python3 -I genck.py > /dev/null
+python3 -I gendly.py 16
+x -l rfr3.lab -o rfr3.bin rfr3.a65
+# write - packet routines, NTSC and PAL drive code (the C64 part is the same)
+python3 -I genp.py 68 ntsc > /dev/null
+x -DNSIDE=160 -l rfgn.lab -o rfgn.bin rfg.a65
+python3 -I genp.py 70 pal > /dev/null
+x -DNSIDE=160 -l rfg.lab -o rfg.bin rfg.a65
+# format
+x -l rff.lab -o rff.bin rff.a65
+# C64
+x -l rfdc1581.lab -o rfdc1581.prg rfdc1581.a65
+x -DFORMAT=1 -l rfdc1581-format.lab -o rfdc1581-format.prg rfdc1581.a65
+python3 -I - <<'P'
+import os
+def lab(f): return {l.split(',')[0].strip(): int(l.split(',')[1], 16) for l in open(f) if l.strip()}
+for b in ('rfg', 'rfgn'):
+    n = os.path.getsize(b + '.bin'); assert 0x300 + n <= 0xbef, (b, hex(0x300 + n))
+    dl = lab(b + '.lab')
+    assert dl['init'] <= 0xb00, (b, hex(dl['init']))
+    assert dl['pokce'] - dl['pokcs'] <= 0x18, 'pokc too long'
+    assert dl['kcalv'] == 0x303 and dl['kres'] == 0x306, b
+for f in ('rfdc1581', 'rfdc1581-format'):
+    l = lab(f + '.lab')
+    assert l['progend'] <= 0x5500, (f, hex(l['progend']))
+    if 'pk' in l:
+        for k in ('pk', 'pg0'):
+            assert l[k] >> 8 == (l[k] + 4) >> 8, k
+        for t in ('t0', 't1', 't2', 't3'):
+            assert l[t] & 0xff == 0, t
+    print('%s end %04x' % (f, l['progend']))
+P
+ls -l "$O"/*.prg

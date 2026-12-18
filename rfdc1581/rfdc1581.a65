@@ -1,0 +1,2195 @@
+; rfdc1581.a65 - RFDC1581, REU Fast Disk Copy for the 1581 (xa). One source, two programs -
+;   rfdc1581.prg        copier - 1581 -> D81 in the REU -> 1581, images via the KFF2 (R-L/R-S)
+;   rfdc1581-format.prg (-DFORMAT=1) formats a 1581 disk, no REU needed
+; Both carry a KFFU table for the KFF2 menu (folder utilities), like RFDC: the copier also as
+; file option "Write to disk (RFDC1581)" on .D81 - the firmware loads the D81 into the REU
+; and leaves a job at $0C9000 ("AUTO", drive, length of the name, name); the copier then only
+; asks for the target disk, writes and returns to the KFF2 menu with R-M.
+; The 1581 is found on 8-11 (its DOS message after UI contains "1581"). Before each drive code
+; upload a special drive restart (dreset) unhooks resident fast loaders and skips the autoboot.
+; At the end the C64 is reset (our code overwrote BASIC and loaders); the KFF2 then offers to
+; save the REU (D81) if it was changed.
+; Copier - REU of at least 1 MB, the D81 lies in the REU from 0 (error table from 819200).
+;   Reading needs a PAL C64 (the read frames are timed for PAL), writing works on PAL and NTSC.
+; Format - name and ID, then all 160 tracks; the drive writes the zero tracks itself, only the
+;   directory track's first sectors come from the C64 (M-W before the start).
+; Exit (RUN/STOP) - reset of the C64 at once, in a job first R-M; after an error a key first.
+
+PA2     = $dd00
+CHROUT  = $ffd2
+GETIN   = $ffe4
+SETLFS  = $ffba
+SETNAM  = $ffbd
+OPEN    = $ffc0
+CLOSE   = $ffc3
+CHKIN   = $ffc6
+CKOUT   = $ffc9
+CHRIN   = $ffcf
+CLRCHN  = $ffcc
+READST  = $ffb7
+PLOT    = $fff0
+REL     = $07
+NSIDE   = 160
+DBUF    = $6c00                 ; one track (5120 bytes, up to $7FFF)
+REU     = $df00
+FIN     = $6bf0                 ; final packet of the write (8 bytes)
+EBUF    = $5600                 ; error table (3200 bytes)
+SB      = $5500                 ; status block of a read track (24 bytes)
+src     = $fb
+n       = $fd
+
+        * = $07ff
+        .word $0801
+        .word nx, 10
+        .byt $9e, "2061", 0
+nx      .word 0
+
+        jmp main                ; $080D - KFFU table for the KFF2 menu (folder utilities)
+#ifdef FORMAT
+        .byt "KFFU", 1, 1
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC1581 format", 0
+#else
+        .byt "KFFU", 1, 2
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC1581 copy", 0
+        .byt "F", "W", "D", "8", "1", 0, 0, 0, "Write to disk (RFDC1581)", 0
+#endif
+
+#include "stamp.inc"
+
+main    lda $ba                 ; device the program was loaded from (the KFF2, if any)
+        sta ldev
+        lda #0                  ; black screen, white text (msg0) - as the other tools
+        sta $d020
+        sta $d021
+        sta kapp
+        sta autom
+        lda #<msg0
+        ldy #>msg0
+        jsr prs
+#ifndef FORMAT
+        jsr reutest
+        bcc m1
+        lda #<msgr
+        ldy #>msgr
+        jsr prs
+        jmp quitk
+m1      jsr jobrd               ; write job from the KFF2 menu? (cleared at once)
+#endif
+        jsr find
+        bcc m2
+        lda #<msgn
+        ldy #>msgn
+        jsr prs
+        jmp quitk
+m2      lda #<msgd
+        ldy #>msgd
+        jsr prs
+        lda fdev
+        jsr pdec
+#ifndef FORMAT
+        jsr kfind
+        lda kdev
+        beq m3
+        lda #<msgkf
+        ldy #>msgkf
+        jsr prs
+        lda kdev
+        jsr pdec
+m3
+#endif
+        lda #13
+        jsr CHROUT
+#ifdef FORMAT
+        jmp fmain
+#else
+        lda autom
+        bne m4
+        jmp cmain
+m4      lda jdrv                ; job - drive from the job (0 = the 1581 found)
+        beq m6
+        cmp kdev
+        bne m5
+        lda #<msgjk
+        ldy #>msgjk
+        jsr prs
+        jmp quitk
+m5      sta fdev
+m6      jmp auto
+#endif
+
+; ---- exit after an error - a key, then as quit
+quitk   lda #<msgx
+        ldy #>msgx
+        jsr prs
+        jsr waitkey
+; ---- exit - in a job back to the KFF2 menu (R-M), then reset of the C64 (our code
+; overwrote BASIC and loaders)
+quit
+#ifndef FORMAT
+        lda autom
+        beq qu1
+        lda #"R"
+        sta kcb
+        lda #"-"
+        sta kcb+1
+        lda #"M"
+        sta kcb+2
+        lda #3
+        sta kcl
+        jsr kcmd
+qu1
+#endif
+        sei
+        jmp ($fffc)
+
+; ---- wait for a key -> A. Test builds (TKEYS) take the keys from a list; at its end the
+; program stops at kend (the test harness breaks there and saves the screen)
+waitkey
+#ifdef TKEYS
+getk    ldx tkp
+        lda tkeys,x
+        beq kend
+        inc tkp
+        rts
+kend    jmp kend
+tkp     .byt 0
+tkeys   .byt TKEYS, 0
+#else
+        lda #0
+        sta $c6
+getk    jsr GETIN
+        beq getk
+        rts
+#endif
+
+#ifdef FORMAT
+; ======================================================================================
+; format
+fmain   lda #<msgfn
+        ldy #>msgfn
+        jsr prs
+        lda fnlen               ; name (default "1581 FORMAT" or the last one)
+        sta elen
+        ldx #16
+        lda #<fname
+        ldy #>fname
+        jsr inputk
+        bcc fm1
+        jmp quit
+fm1     lda elen
+        bne fm2
+        jmp quit                ; empty name - exit
+fm2     stx fnlen
+        lda #<msgfi
+        ldy #>msgfi
+        jsr prs
+fm3     lda #2                  ; ID (default "64" or the last one)
+        sta elen
+        ldx #2
+        lda #<fid
+        ldy #>fid
+        jsr inputk
+        bcc fm3a
+        jmp quit
+fm3a    lda elen                ; exactly two characters
+        cmp #2
+        bne fm3
+fm4     lda #<msgfq             ; (also the way back after write protection)
+        ldy #>msgfq
+        jsr prs
+fm5     jsr waitkey
+        cmp #3                  ; RUN/STOP
+        bne fm6
+        jmp quit
+fm6     cmp #13
+        bne fm5
+        jsr wpchk               ; write protected - message, the question again
+        bcc fm6a
+        jmp fm4
+fm6a    jsr mkdir40             ; header, BAM, directory -> DBUF (1024 bytes)
+        jsr dreset
+        lda #<fdrv              ; drive code -> $0300
+        sta src
+        lda #>fdrv
+        sta src+1
+        lda #<fdrvend
+        sta dve
+        lda #>fdrvend
+        sta dve+1
+        lda #$03
+        jsr upload
+        lda #<DBUF              ; directory track sectors -> $0800
+        sta src
+        lda #>DBUF
+        sta src+1
+        lda #<(DBUF+1024)
+        sta dve
+        lda #>(DBUF+1024)
+        sta dve+1
+        lda #$08
+        jsr upload
+        lda #<msgfp
+        ldy #>msgfp
+        jsr prs
+        jsr tstart
+        jsr mecall              ; M-E $0300 - the drive formats and holds DATA low meanwhile
+        jsr fwait
+        lda #15
+        jsr CLOSE
+        jsr tstop
+        lda #$07                ; results from $0700
+        jsr mrres
+        jsr showres
+        jsr dcheck              ; I0 - the DOS reads the new disk
+        lda #<msgfa
+        ldy #>msgfa
+        jsr prs
+fm7     jsr waitkey
+        cmp #3
+        bne fm8
+        jmp quit
+fm8     cmp #" "
+        bne fm7
+        jmp fmain
+
+; ---- header (logical sector 0), BAM (1, 2), directory (3) of track 40 -> DBUF, as the 1581 N
+mkdir40 lda #0
+        tax
+mk0     sta DBUF,x
+        sta DBUF+256,x
+        sta DBUF+512,x
+        sta DBUF+768,x
+        inx
+        bne mk0
+        lda #40                 ; header - link 40/3, "D", 0, name, $A0 x 2, ID, $A0, "3D", $A0 x 2
+        sta DBUF
+        lda #3
+        sta DBUF+1
+        lda #"D"
+        sta DBUF+2
+        ldx #0
+mk1     lda #$a0
+        cpx fnlen
+        bcs mk2
+        lda fname,x
+mk2     sta DBUF+4,x
+        inx
+        cpx #16
+        bne mk1
+        lda #$a0
+        sta DBUF+20
+        sta DBUF+21
+        sta DBUF+24
+        sta DBUF+27
+        sta DBUF+28
+        lda fid
+        sta DBUF+22
+        lda fid+1
+        sta DBUF+23
+        lda #"3"
+        sta DBUF+25
+        lda #"D"
+        sta DBUF+26
+        ldx #0                  ; BAM 1 (sector 1) and 2 (sector 2) - link 40/2 and 0/$FF,
+mk3     lda bamh,x              ; "D", $BB, ID, $C0, 0
+        sta DBUF+256,x
+        sta DBUF+512,x
+        inx
+        cpx #8
+        bne mk3
+        lda #0
+        sta DBUF+512
+        lda #$ff
+        sta DBUF+513
+        lda fid
+        sta DBUF+256+4
+        sta DBUF+512+4
+        lda fid+1
+        sta DBUF+256+5
+        sta DBUF+512+5
+        ldx #16                 ; 40 entries per BAM sector - 40 free, all bits set
+mk4     lda #40
+        sta DBUF+256,x
+        sta DBUF+512,x
+        lda #$ff
+        ldy #5
+mk5     inx
+        sta DBUF+256,x
+        sta DBUF+512,x
+        dey
+        bne mk5
+        inx                     ; 16 + 40 x 6 = 256 - X wraps to 0
+        bne mk4
+        lda #36                 ; track 40 - sectors 0-3 used (header, BAM, directory)
+        sta DBUF+256+16+39*6
+        lda #$f0
+        sta DBUF+256+16+39*6+1
+        lda #$ff                ; directory - link 0/$FF
+        sta DBUF+768+1
+        rts
+bamh    .byt 40, 2, "D", $bb, 0, 0, $c0, 0
+fname   .byt "1581 FORMAT"
+        .dsb 5, 0
+fnlen   .byt 11
+fid     .byt "64"
+
+; ---- wait until the drive has started (DATA low, at most ~2 s) and is done (DATA released)
+fwait   lda #REL
+        sta PA2
+        ldy #0
+        ldx #0
+        lda #8
+        sta tmp
+fw1     bit PA2                 ; bit 7 - DATA in (0 = low)
+        bpl fw2
+        dex
+        bne fw1
+        dey
+        bne fw1
+        dec tmp
+        bne fw1
+        rts                     ; not started - CLOSE and the results show it
+fw2     bit PA2
+        bpl fw2
+        rts
+
+; ---- I0, show the status of the drive
+dcheck  jsr cmdopen
+        lda #"I"
+        jsr CHROUT
+        lda #"0"
+        jsr CHROUT
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+dc2     jsr CHRIN
+        jsr CHROUT
+        cmp #13
+        bne dc2
+        jsr CLRCHN
+        lda #15
+        jmp CLOSE
+
+#else
+; ======================================================================================
+; copier
+cmain   lda #<msgcs
+        ldy #>msgcs
+        jsr prs
+cm1     jsr waitkey
+        cmp #3
+        bne cm2
+        jmp quit
+cm2     cmp #"I"
+        bne cm3
+        jsr kload               ; image - load from SD (KFF2) or what is in the REU
+        bcs cmain
+        jmp target
+cm3     lda $02a6               ; reading - PAL only
+        bne cm4
+        lda #<msgnt
+        ldy #>msgnt
+        jsr prs
+        jmp cmain
+cm4     jsr dreset
+        lda #<rdrv
+        sta src
+        lda #>rdrv
+        sta src+1
+        lda #<rdrvend
+        sta dve
+        lda #>rdrvend
+        sta dve+1
+        lda #$03
+        jsr upload
+        jsr rdrun
+        jsr showres
+
+target  lda #<msgct
+        ldy #>msgct
+        jsr prs
+        lda kdev
+        beq ct1
+        lda #<msgcv
+        ldy #>msgcv
+        jsr prs
+ct1     lda #<msgcg
+        ldy #>msgcg
+        jsr prs
+ct2     jsr waitkey
+        cmp #3
+        bne ct3
+        jmp quit
+ct3     cmp #"S"
+        bne ct4
+        lda kdev
+        beq ct2
+        jsr ksave
+        jmp target
+ct4     jsr wpchk               ; write protected - message, the question again
+        bcc ct4a
+        lda autom
+        bne ct4j
+        jmp target
+ct4j    jmp auto
+ct4a    jsr isd81               ; a D81 in the REU?
+        bcc ct5
+        lda #<msgnd
+        ldy #>msgnd
+        jsr prs
+        lda autom
+        beq ct4b
+        jmp jend
+ct4b    jmp cmain
+ct5     jsr errtab              ; error table with errors - only a note
+        jsr dreset
+        ldx #0                  ; PAL or NTSC drive code
+        lda $02a6
+        bne ct6
+        ldx #4
+ct6     lda wdrvtab,x
+        sta src
+        lda wdrvtab+1,x
+        sta src+1
+        lda wdrvtab+2,x
+        sta dve
+        lda wdrvtab+3,x
+        sta dve+1
+        lda #$03
+        jsr upload
+        jsr kcal
+        jsr wrrun
+        lda #$0b                ; results from $0B00
+        jsr mrres
+        jsr showres
+        lda bad
+        beq ct6a
+        lda #<msgce
+        ldy #>msgce
+        jsr prs
+ct6a    lda #<msgcd
+        ldy #>msgcd
+        jsr prs
+        lda autom
+        bne jend
+ct6b    lda #<msgcn             ; as RFDC - another copy, (N new source), S save
+        ldy #>msgcn
+        jsr prs
+        lda kdev
+        beq ct7
+        lda #<msgcv
+        ldy #>msgcv
+        jsr prs
+ct7     jsr waitkey
+        cmp #3
+        bne ct8
+        jmp quit
+ct8     cmp #"N"
+        bne ct9
+        jmp cmain
+ct9     cmp #"S"
+        bne ct9a
+        lda kdev
+        beq ct7
+        jsr ksave
+        jmp ct6b
+ct9a    cmp #" "                ; another copy - the disk is inserted
+        bne ct7
+        jmp ct4
+
+; ---- end of a job - a key, back to the KFF2 menu
+jend    lda #<msgjm
+        ldy #>msgjm
+        jsr prs
+        jsr waitkey
+        jmp quit
+
+; ======================================================================================
+; Write job from the KFF2 menu (SHIFT+RETURN on .D81, "Write to disk (RFDC1581)")
+; The firmware has loaded the D81 into the REU and left the job at $0C9000 - "AUTO",
+; drive, length of the name, name. RFDC1581 only asks for the target disk (RETURN
+; write, A abort), writes, shows the result and returns to the KFF2 menu with R-M.
+jobrd   lda #$91                ; get the job
+        jsr jdma
+        ldx #3
+jr1     lda jbuf,x
+        cmp jmagic,x
+        bne jr9
+        dex
+        bpl jr1
+        lda jbuf+4
+        sta jdrv
+        lda #1
+        sta autom
+        lda #0                  ; clear it at once - a later start asks normally again
+        sta jbuf
+        sta jbuf+1
+        sta jbuf+2
+        sta jbuf+3
+        lda #$90
+        jmp jdma
+jr9     rts
+jdma    pha                     ; A = REU command, 48 bytes jbuf <-> $0C9000
+        lda #<jbuf
+        sta REU+2
+        lda #>jbuf
+        sta REU+3
+        lda #$00
+        sta REU+4
+        lda #$90
+        sta REU+5
+        lda #$0c
+        sta REU+6
+        lda #48
+        sta REU+7
+        lda #0
+        sta REU+8
+        sta REU+$0a
+        pla
+        sta REU+1
+        rts
+
+auto    lda #<msgjw
+        ldy #>msgjw
+        jsr prs
+        ldx #0
+au1     cpx jbuf+5
+        beq au2
+        lda jbuf+6,x
+        jsr CHROUT
+        inx
+        cpx #42
+        bne au1
+au2     lda #<msgjd
+        ldy #>msgjd
+        jsr prs
+        lda fdev
+        jsr pdec
+        lda #<msgjq
+        ldy #>msgjq
+        jsr prs
+au3     jsr waitkey
+        and #$7f
+        cmp #3                  ; RUN/STOP as A
+        beq au9
+        cmp #"A"
+        beq au9
+        cmp #13
+        bne au3
+        jmp ct4
+au9     jmp quit
+
+wdrvtab .word wdrv, wdrvend, wdrvn, wdrvnend
+
+; ---- D81 in the REU? Header at 399360 ($061800) - "D" at 2, "3D" at $19. Carry set = no
+isd81   lda #$18
+        ldx #$06
+        jsr reuhdr
+        lda sbuf+2
+        cmp #"D"
+        bne id9
+        lda sbuf+$19
+        cmp #"3"
+        bne id9
+        lda sbuf+$1a
+        cmp #"D"
+        bne id9
+        clc
+        rts
+id9     sec
+        rts
+; ---- REU $0X..00 (A = middle, X = high byte) -> sbuf (32 bytes)
+reuhdr  sta REU+5
+        stx REU+6
+        lda #0
+        sta REU+4
+        lda #<sbuf
+        sta REU+2
+        lda #>sbuf
+        sta REU+3
+        lda #32
+        sta REU+7
+        lda #0
+        sta REU+8
+        sta REU+$0a
+        lda #$91
+        sta REU+1
+        rts
+
+; ---- error table at 819200 - an entry other than 1 - note (the errors are not written)
+errtab  lda #<EBUF
+        sta REU+2
+        lda #>EBUF
+        sta REU+3
+        lda #$00
+        sta REU+4
+        lda #$80
+        sta REU+5
+        lda #$0c
+        sta REU+6
+        lda #<3200
+        sta REU+7
+        lda #>3200
+        sta REU+8
+        lda #0
+        sta REU+$0a
+        lda #$91
+        sta REU+1
+        lda #<EBUF
+        sta n
+        lda #>EBUF
+        sta n+1
+        ldx #12                 ; 12 pages and 128 bytes
+        ldy #0
+et1     lda (n),y
+        cmp #1
+        bne et4
+        iny
+        bne et1
+        inc n+1
+        dex
+        bne et1
+et2     lda (n),y
+        cmp #1
+        bne et4
+        iny
+        bpl et2
+        rts
+et4     lda #<msget
+        ldy #>msget
+        jmp prs
+
+; ---- REU of at least 1 MB? - write a mark to $0FFFF0, a 512 KB REU shows it at $07FFF0
+; (the old content there is saved and restored). Carry set = too small / no REU.
+reutest lda #$00
+        sta $df02
+        lda $df00
+        lda #$55
+        sta REU+2
+        lda REU+2
+        cmp #$55
+        bne rt9
+        ldx #$07                ; save $07FFF0 (16 bytes) -> rbuf
+        lda #$91
+        jsr rdma
+        lda #<mark              ; mark -> $0FFFF0
+        sta REU+2
+        lda #>mark
+        sta REU+3
+        jsr rset
+        lda #$0f
+        sta REU+6
+        lda #$90
+        sta REU+1
+        ldx #$07                ; $07FFF0 -> rbuf2
+        lda #$91
+        jsr rdma2
+        ldy #15
+rt1     lda rbuf2,y
+        cmp mark,y
+        bne rt2
+        dey
+        bpl rt1
+        ldx #$07                ; equal - 512 KB; restore $07FFF0
+        lda #$90
+        jsr rdma
+rt9     sec
+        rts
+rt2     clc
+        rts
+rdma    pha
+        lda #<rbuf
+        sta REU+2
+        lda #>rbuf
+        sta REU+3
+        jmp rd1
+rdma2   pha
+        lda #<rbuf2
+        sta REU+2
+        lda #>rbuf2
+        sta REU+3
+rd1     jsr rset
+        stx REU+6
+        pla
+        sta REU+1
+        rts
+rset    lda #$f0
+        sta REU+4
+        lda #$ff
+        sta REU+5
+        lda #16
+        sta REU+7
+        lda #0
+        sta REU+8
+        sta REU+$0a
+        rts
+
+; ======================================================================================
+; KFF2 - found with R-I ("00,KFF2,...") on the load device, else on 12
+kfind   lda #0
+        sta kdev
+        lda ldev
+        cmp #8
+        bcc kf1
+        cmp #31
+        bcs kf1
+        cmp fdev
+        beq kf1
+        jsr kistkff
+        bcc kf2
+kf1     lda #12
+        cmp fdev
+        beq kf8
+        jsr kistkff             ; (sets kdev)
+        bcs kf8
+kf2     rts
+kf8     lda ldev                ; no KFF2 - one with an older firmware (no R-I, it answers
+        cmp #8                  ; "00, OK")? "UI" on the load device and on 12 - then a note,
+        bcc ko1                 ; RFDC1581 works without it
+        cmp #31
+        bcs ko1
+        cmp fdev
+        beq ko1
+        jsr iskfu
+        bcc ko2
+ko1     lda #12
+        jsr iskfu
+        bcs ko9
+ko2     lda #<msgko
+        ldy #>msgko
+        jsr prs
+ko9     lda #0
+        sta kdev
+        rts
+iskfu   sta kdev                ; A = device - carry clear if "UI" gives "73,KUNG FU FLASH"
+        lda #"U"
+        sta kcb
+        lda #"I"
+        sta kcb+1
+        lda #2
+        sta kcl
+        jsr kcmd
+        bcs ku9
+        ldx #15
+ku1     lda dsts,x
+        cmp gkfu,x
+        bne ku9
+        dex
+        bpl ku1
+        clc
+        rts
+ku9     sec
+        rts
+gkfu    .byt "73,KUNG FU FLASH"
+kistkff sta kdev                ; A = device - R-I, carry clear if a KFF2 answers
+        pha
+        lda #"R"
+        sta kcb
+        lda #"-"
+        sta kcb+1
+        lda #"I"
+        sta kcb+2
+        lda #3
+        sta kcl
+        jsr kcmd
+        pla
+        bcs ki9
+        ldx #7
+ki1     lda dsts,x
+        cmp gkff,x
+        bne ki9
+        dex
+        bpl ki1
+        clc
+        rts
+ki9     sec
+        rts
+gkff    .byt "00,KFF2,"
+
+; ---- command kcb (kcl bytes) to the KFF2 (file 14), message -> dsts, number -> dst.
+; Carry set without KFF2 or if it does not answer
+kcmd    lda kdev
+        bne km0
+        sec
+        rts
+km0
+        lda #0
+        sta $90
+        lda #14
+        ldx kdev
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        bcs km8
+        ldx #14
+        jsr CKOUT
+        bcs km8
+        lda $90
+        bmi km8
+        ldy #0
+km1     cpy kcl
+        beq km2
+        lda kcb,y
+        jsr CHROUT
+        iny
+        bne km1
+km2     jsr CLRCHN
+        ldx #14
+        jsr CHKIN
+        ldy #0
+km3     jsr CHRIN
+        cmp #13
+        beq km4
+        cpy #40
+        bcs km3a
+        sta dsts,y
+        iny
+km3a    lda $90
+        beq km3
+km4     lda #0
+        sta dsts,y
+        jsr CLRCHN
+        lda #14
+        jsr CLOSE
+        lda dsts                ; two digits -> dst
+        and #$0f
+        asl
+        sta dst
+        asl
+        asl
+        clc
+        adc dst
+        sta dst
+        lda dsts+1
+        and #$0f
+        clc
+        adc dst
+        sta dst
+        clc
+        rts
+km8     jsr CLRCHN
+        lda #14
+        jsr CLOSE
+km9     sec
+        rts
+kput    stx kxt                 ; append A to kcb
+        ldx kcl
+        sta kcb,x
+        inc kcl
+        ldx kxt
+        rts
+
+; ---- S - save the D81 in the REU to SD - R-S /RFDC/<name>.D81, name from the disk header,
+; exists (63) - -2 .. -9 appended
+ksave   jsr isd81
+        bcc kv0
+        lda #<msgnd
+        ldy #>msgnd
+        jmp prs
+kv0     ldx #0                  ; default - disk name (up to $A0, printable only)
+kvd     lda sbuf+4,x
+        cmp #$a0
+        beq kve
+        cmp #$20
+        bcc kve
+        cmp #$60
+        bcs kve
+        cmp #34
+        beq kve
+        sta ebuf,x
+        inx
+        cpx #16
+        bne kvd
+kve     stx elen
+        lda #<msgsv
+        ldy #>msgsv
+        jsr prs
+        ldx #20
+        lda #<ebuf
+        ldy #>ebuf
+        jsr inputk              ; (ebuf, elen already set)
+        bcs kvr
+        lda elen
+        bne kv3
+kvr     rts
+kv3     lda #"0"
+        sta knr
+kv4     ldx #0
+        stx kcl
+kv5     lda krs,x
+        beq kv6
+        jsr kput
+        inx
+        bne kv5
+kv6     ldx #0
+kv7     cpx elen
+        beq kv8
+        lda ebuf,x
+        jsr kput
+        inx
+        bne kv7
+kv8     lda knr
+        cmp #"0"
+        beq kv9
+        lda #"-"
+        jsr kput
+        lda knr
+        jsr kput
+kv9     ldx #0
+kv9a    lda kext,x
+        jsr kput
+        inx
+        cpx #4
+        bne kv9a
+        lda #<msgsw
+        ldy #>msgsw
+        jsr prs
+        jsr kcmd
+        bcs kvf
+        lda dst
+        beq kvok
+        cmp #63                 ; exists -> next number
+        bne kvf
+        lda knr
+        cmp #"0"
+        bne kv11
+        lda #"1"
+        sta knr
+kv11    inc knr
+        lda knr
+        cmp #"9"+1
+        bne kv4
+kvf     lda #<msgns
+        ldy #>msgns
+        jsr prs
+        jmp kvds
+kvok    lda #<msgsa
+        ldy #>msgsa
+        jsr prs
+        ldx #4                  ; name from the command (after "R-S")
+kvo1    cpx kcl
+        beq kvo2
+        lda kcb,x
+        jsr CHROUT
+        inx
+        bne kvo1
+kvo2    lda #13
+        jmp CHROUT
+kvds    ldx #0                  ; message of the KFF2
+kvd1    lda dsts,x
+        beq kvd2
+        jsr CHROUT
+        inx
+        bne kvd1
+kvd2    lda #13
+        jmp CHROUT
+
+; ---- I - load a D81 from SD into the REU (R-L). RETURN on a folder (ends with /) or empty =
+; what is in the REU. Without KFF2 - what is in the REU. Carry set = loading failed
+kload   lda kdev
+        bne kl0
+        clc
+        rts
+kl0     lda #<msgil
+        ldy #>msgil
+        jsr prs
+        ldx #6                  ; default "/RFDC/"
+        stx elen
+kl1     lda krs+3,x
+        sta ebuf-1,x
+        dex
+        bne kl1
+        ldx #38
+        lda #<ebuf
+        ldy #>ebuf
+        jsr inputk
+        bcs kl8a
+        ldx elen
+        beq kl9
+        lda ebuf-1,x
+        cmp #"/"
+        beq kl9
+        lda #"R"
+        sta kcb
+        lda #"-"
+        sta kcb+1
+        lda #"L"
+        sta kcb+2
+        lda #":"
+        sta kcb+3
+        ldx #0
+kl2     lda ebuf,x
+        sta kcb+4,x
+        inx
+        cpx elen
+        bne kl2
+        txa
+        clc
+        adc #4
+        sta kcl
+        lda #<msgld
+        ldy #>msgld
+        jsr prs
+        jsr kcmd
+        bcs kl8
+        lda dst
+        bne kl8
+kl9     clc
+        rts
+kl8     lda #<msgnl
+        ldy #>msgnl
+        jsr prs
+        jsr kvds
+kl8a    sec
+        rts
+
+krs     .byt "R-S:/RFDC/", 0
+kext    .byt ".D81"
+knr     .byt "0"
+kcl     .byt 0
+kxt     .byt 0
+dst     .byt 0
+kcb     .dsb 64, 0
+dsts    .dsb 41, 0
+
+; ======================================================================================
+; read - all 160 tracks into the REU (D81 from 0, error table from 819200); time with TOD
+rdrun   lda #REL                ; K - the fixed bits of PA2 after the fold
+        sta PA2
+        lda PA2
+        and #$3f
+        sta tmp
+        lsr
+        lsr
+        eor tmp
+        lsr
+        lsr
+        eor tmp
+        sta kc0+1
+        sta kc1+1
+        sta kc2+1
+        sta kc3+1
+        sta kc4+1
+        sta kc5+1
+        sta kc6+1
+        sta kc7+1
+        lda #<EBUF              ; error table - all 1 (no error)
+        sta n
+        lda #>EBUF
+        sta n+1
+        ldx #13
+        ldy #0
+        lda #1
+eb1     sta (n),y
+        iny
+        bne eb1
+        inc n+1
+        dex
+        bne eb1
+        lda #<msgrp
+        ldy #>msgrp
+        jsr prs
+        jsr tstart
+        lda $d011               ; screen off already now - it only takes effect from the next
+        and #$ef                ; frame, the ~25 ms wait below covers that (no badlines later)
+        sta $d011
+        jsr mecall              ; UNLISTEN starts the drive code
+        lda #REL
+        sta PA2
+        ldy #20                 ; ~25 ms - the drive sets up (its first burst is no packet)
+rw0     ldx #0
+rw1     dex
+        bne rw1
+        dey
+        bne rw0
+        sei                     ; interrupts off for the whole run
+        lda #$7f                ; CIA 1 - only FLAG in the mask
+        sta $dc0d
+        lda #$90
+        sta $dc0d
+        lda #0
+        sta side
+sl      jsr recv
+        jsr check
+        lda SB+1                ; repeat follows - this one is dropped
+        bmi sl
+        jsr store
+        inc $d020
+        inc side
+        lda side
+        cmp #NSIDE
+        bne sl
+        lda #<EBUF              ; error table -> REU 819200 ($0C8000)
+        sta REU+2
+        lda #>EBUF
+        sta REU+3
+        lda #$00
+        sta REU+4
+        lda #$80
+        sta REU+5
+        lda #$0c
+        sta REU+6
+        lda #<3200
+        sta REU+7
+        lda #>3200
+        sta REU+8
+        lda #0
+        sta REU+$0a
+        lda #$90
+        sta REU+1
+        jsr kernon
+        lda #15
+        jsr CLOSE               ; blocks until the drive is back in the DOS
+        jmp tstop
+
+; ---- receive a track - 640 packets to DBUF, 3 packets (status) to SB
+recv    lda #>DBUF
+        jsr setdb
+        lda #<640
+        sta cnt
+        lda #>640
+        sta cnt+1
+        ldy #0
+rp      lda $dc0d               ; FLAG off
+        lda #$17                ; CLK low - ready
+        sta PA2
+fw      bit $dc0d
+        bpl fw
+        lda #REL                ; release CLK - the drive drives the pairs
+        sta PA2
+dw      bit PA2                 ; end of the lead-in (DATA high) - the time mark
+        bpl dw
+#include "dly.inc"              ; delay after the time mark (gendly.py, 16 cycles)
+#include "crr.inc"
+        tya
+        clc
+        adc #8
+        tay
+        bne rn
+        inc db0+2
+        inc db1+2
+        inc db2+2
+        inc db3+2
+        inc db4+2
+        inc db5+2
+        inc db6+2
+        inc db7+2
+rn      lda cnt
+        bne rn1
+        dec cnt+1
+rn1     dec cnt
+        lda cnt
+        ora cnt+1
+        beq rn2
+        jmp rp
+rn2     lda #REL
+        sta PA2
+        lda cnt+2               ; status packets done?
+        bne rn3
+        inc cnt+2
+        lda #>SB
+        jsr setdb
+        ldy #0
+        lda #3
+        sta cnt
+        jmp rp
+rn3     lda #0
+        sta cnt+2
+        rts
+
+setdb   sta db0+2
+        sta db1+2
+        sta db2+2
+        sta db3+2
+        sta db4+2
+        sta db5+2
+        sta db6+2
+        sta db7+2
+        rts
+
+; ---- markers, checksum (xor over the 5120 bytes) -> ckerr ($01 = wrong)
+check   lda #0
+        sta ckerr
+        lda SB
+        cmp #$5a
+        beq *+5
+        jmp ck9
+        lda SB+23
+        cmp #$a5
+        beq *+5
+        jmp ck9
+cks     = n                     ; sum and page of the checksum loop
+ckp     = n+1
+#include "ckl.inc"
+        cmp SB+2
+        beq ck8
+ck9     lda #1
+        sta ckerr
+        lda #0                  ; wrong status block - no repeat
+        sta SB+1
+ck8     rts
+
+; ---- store the 10 sectors (in disk order) at their places in the REU, error table, res
+store   lda #0
+        sta i
+        ldx side
+        lda ckerr
+        sta res,x
+st1     ldx i
+        lda SB+3,x              ; sector number 1..10
+        sec
+        sbc #1
+        cmp #10
+        bcc st2
+        lda #1                  ; bad number (wrong status) - track error
+        ldx side
+        ora res,x
+        sta res,x
+        jmp st9
+st2     asl                     ; (n-1) * 2 pages
+        sta tmp
+        lda side                ; track * 20 pages
+        sta pp
+        lda #0
+        sta pp+1
+        asl pp                  ; * 4
+        rol pp+1
+        asl pp
+        rol pp+1
+        lda pp                  ; * 5
+        clc
+        adc side
+        sta pp
+        lda pp+1
+        adc #0
+        sta pp+1
+        asl pp                  ; * 20
+        rol pp+1
+        asl pp
+        rol pp+1
+        lda pp                  ; + (n-1) * 2
+        clc
+        adc tmp
+        sta pp
+        lda pp+1
+        adc #0
+        sta pp+1
+        lda #0                  ; DBUF + i * 512 -> REU pp * 256
+        sta REU+2
+        lda i
+        asl
+        adc #>DBUF
+        sta REU+3
+        lda #0
+        sta REU+4
+        lda pp
+        sta REU+5
+        lda pp+1
+        sta REU+6
+        lda #<512
+        sta REU+7
+        lda #>512
+        sta REU+8
+        lda #0
+        sta REU+$0a
+        lda #$90
+        sta REU+1
+        ldx i                   ; error code of the sector - RNF 2 (20), CRC or lost data 5 (23)
+        lda SB+13,x
+        ldx side
+        ora res,x
+        sta res,x
+        ldx i
+        lda SB+13,x
+        ora ckerr
+        beq st9
+        ldy #2
+        and #$10
+        bne st3
+        ldy #5
+st3     sty tmp
+        lda pp                  ; EBUF + pp (2 entries)
+        clc
+        adc #<EBUF
+        sta n
+        lda pp+1
+        adc #>EBUF
+        sta n+1
+        lda tmp
+        ldy #0
+        sta (n),y
+        iny
+        sta (n),y
+st9     inc i
+        lda i
+        cmp #10
+        beq st10
+        jmp st1
+st10    rts
+
+; ======================================================================================
+; write - K, then all 160 tracks from the REU
+; ---- K - M-E $0303 (the drive measures the lines with all of them released and goes back to
+; the DOS), M-R $0306. The send tables are swapped so that table[d] holds what was in
+; table[d xor K] - the drive then gets the byte itself without a correction. Swapping with K1
+; and then with K2 is the same as swapping with K1 xor K2 - kapp is the K applied so far.
+kcal    jsr cmdopen
+        ldx #0
+kq0     lda kecmd,x
+        jsr CHROUT
+        inx
+        cpx #5
+        bne kq0
+        jsr CLRCHN              ; UNLISTEN starts kcal - no bus traffic until it is done
+        ldy #20                 ; ~25 ms
+kq1     ldx #0
+kq2     dex
+        bne kq2
+        dey
+        bne kq1
+        lda #15
+        jsr CLOSE
+        jsr cmdopen
+        ldx #0
+kq3     lda krcmd,x
+        jsr CHROUT
+        inx
+        cpx #6
+        bne kq3
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        jsr CHRIN
+        sta kval
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        lda kval
+        eor kapp
+        sta kswp
+        lda kval
+        sta kapp
+        lda kswp
+        beq kq9
+        ldx #3                  ; four tables
+kq4     lda ktab,x
+        sta src+1
+        lda #0
+        sta src
+        ldy #0
+kq5     tya
+        eor kswp
+        sta n                   ; partner index
+        cpy n
+        bcs kq6                 ; y >= partner - swapped already (or itself)
+        lda (src),y
+        pha
+        sty n+1
+        ldy n
+        lda (src),y
+        ldy n+1
+        sta (src),y
+        pla
+        ldy n
+        sta (src),y
+        ldy n+1
+kq6     iny
+        bne kq5
+        dex
+        bpl kq4
+kq9     rts
+
+kecmd   .byt "M-E", $03, $03
+krcmd   .byt "M-R", $06, $03, 1
+ktab    .byt >t0, >t1, >t2, >t3
+kval    .byt 0
+kswp    .byt 0
+
+; ---- write all tracks - M-E, then per track REU -> DBUF and send; time with TOD
+wrrun   jsr tstart
+        jsr mecall              ; UNLISTEN starts the drive code
+        lda #REL
+        sta PA2
+        ldy #40                 ; ~50 ms - calibration in the drive
+wt0     ldx #0
+wt1     dex
+        bne wt1
+        dey
+        bne wt0
+        lda #<msgwp
+        ldy #>msgwp
+        jsr prs
+        sei                     ; interrupts and screen off for the whole run - no badlines
+        lda $d011
+        and #$ef
+        sta $d011
+        lda #$7f                ; CIA 1 - only FLAG in the mask
+        sta $dc0d
+        lda #$90
+        sta $dc0d
+        lda #0
+        sta side
+        sta reua
+        sta reua+1
+        sta reua+2
+ws0     jsr fetch               ; REU -> DBUF, rol-XOR
+        lda #$5a                ; final packet - $5A, rol-XOR, 0 x 5, $A5
+        sta FIN
+        lda mx
+        sta FIN+1
+        lda #0
+        sta FIN+2
+        sta FIN+3
+        sta FIN+4
+        sta FIN+5
+        sta FIN+6
+        lda #$a5
+        sta FIN+7
+        lda #$17                ; CLK low - ready
+        sta PA2
+        lda $dc0d
+        jsr send
+        lda #REL
+        sta PA2
+        inc $d020
+        clc                     ; next track in the REU
+        lda reua+1
+        adc #>5120
+        sta reua+1
+        bcc ws1
+        inc reua+2
+ws1     inc side
+        lda side
+        cmp #NSIDE
+        bne ws0
+        jsr kernon
+        lda #15
+        jsr CLOSE               ; blocks until the drive is back in the DOS
+        jmp tstop
+
+; ---- REU (reua) -> DBUF, 5120 bytes, one DMA per sector (512 bytes) - a DMA across the
+; 512 KB boundary of the REU wraps to 0 in VICE; rol-XOR of the bytes in send order -> mx
+fetch   lda reua
+        sta ra
+        lda reua+1
+        sta ra+1
+        lda reua+2
+        sta ra+2
+        lda #>DBUF
+        sta ca
+        ldx #10
+fe1     lda #0
+        sta REU+2
+        lda ca
+        sta REU+3
+        lda ra
+        sta REU+4
+        lda ra+1
+        sta REU+5
+        lda ra+2
+        sta REU+6
+        lda #<512
+        sta REU+7
+        lda #>512
+        sta REU+8
+        lda #0
+        sta REU+$0a
+        lda #$91                ; execute, REU -> C64
+        sta REU+1
+        inc ca
+        inc ca
+        clc
+        lda ra+1
+        adc #2
+        sta ra+1
+        bcc fe2
+        inc ra+2
+fe2     dex
+        bne fe1
+        lda #<DBUF
+        sta src
+        lda #>DBUF
+        sta src+1
+        lda #0
+        ldx #20
+f1      ldy #0
+f2      eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        eor (src),y
+        asl
+        adc #0
+        iny
+        asl                     ; one more per 8 bytes (packet) - errors at the same place
+        adc #0                  ; in every packet do not cancel out
+        cpy #0
+        bne f2
+        inc src+1
+        dex
+        bne f1
+        sta mx
+        rts
+
+; ---- send 20 pages from DBUF and the final packet (FIN) - per SRQ burst (FLAG) 8 bytes,
+; pairs every 12 cycles (cpk.inc from genp.py). A burst while the drive holds DATA low is a
+; lead-in - only waited for. Between the packets CLK low, DATA released ($17) - ready.
+send    lda #>DBUF
+        jsr setpg
+        lda #20
+        sta pg
+        lda #0
+        sta lastp
+        ldy #0
+        ldx DBUF
+pk      bit $dc0d
+        bpl pk
+        bit PA2                 ; DATA low - lead-in
+        bmi pg0
+        jmp lead
+pg0
+#include "cpk.inc"
+        nop                     ; the drive samples the last pair a little later - keep it on
+        nop                     ; the lines for 20 cycles, then ready
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda #$17                ; ready
+        sta PA2
+        lda lastp
+        bne sx
+        cpy #0
+        beq pw
+        jmp pk
+lead    lda #20                 ; until the burst is over, then FLAG off
+        sta tmp
+pl1     dec tmp
+        bne pl1
+        lda $dc0d
+        jmp pk
+pw      inc lp0+2               ; page end - the drive waits meanwhile
+        inc lp1+2
+        inc lp2+2
+        inc lp3+2
+        inc lp4+2
+        inc lp5+2
+        inc lp6+2
+        inc lp7+2
+        inc lr+2
+        dec pg
+        beq pf
+lr      ldx DBUF,y
+        jmp pk
+pf      lda #>FIN               ; then the final packet
+        jsr setpg
+        ldy #<FIN
+        ldx FIN
+        inc lastp
+        jmp pk
+sx      rts
+setpg   sta lp0+2
+        sta lp1+2
+        sta lp2+2
+        sta lp3+2
+        sta lp4+2
+        sta lp5+2
+        sta lp6+2
+        sta lp7+2
+        sta lr+2
+        rts
+#endif
+
+; ======================================================================================
+; common
+
+; ---- interrupts and screen back after a run
+kernon  lda #$7f
+        sta $dc0d
+        lda #$81                ; KERNAL - timer A
+        sta $dc0d
+        lda $d011
+        ora #$10
+        sta $d011
+        cli
+        rts
+
+; ---- TOD of CIA 1 - start (50 Hz on PAL) and stop
+tstart  lda $dc0e
+        and #$7f
+        ldx $02a6
+        beq ts1
+        ora #$80
+ts1     sta $dc0e
+        lda $dc0f
+        and #$7f
+        sta $dc0f
+        lda #0
+        sta $dc0b
+        sta $dc0a
+        sta $dc09
+        sta $dc08
+        rts
+tstop   lda $dc0b
+        lda $dc0a
+        sta tmin
+        lda $dc09
+        sta tsec
+        lda $dc08
+        sta tten
+        rts
+
+; ---- write protection - M-R $4001 (CIA port B, bit 6 = 0 - protected; also without a disk).
+; Carry set and message if protected
+wpchk   jsr cmdopen
+        ldx #0
+wc1     lda wpcmd,x
+        jsr CHROUT
+        inx
+        cpx #6
+        bne wc1
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        jsr CHRIN
+        sta tmp
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        lda tmp
+        and #$40
+        bne wc9
+        lda #<msgwpr
+        ldy #>msgwpr
+        jsr prs
+        sec
+        rts
+wc9     clc
+        rts
+wpcmd   .byt "M-R", $01, $40, 1
+
+; ---- M-E $0300 on channel 15; CLRCHN (UNLISTEN) starts the drive code, channel stays open
+mecall  jsr cmdopen
+        ldx #0
+me1     lda mecmd,x
+        jsr CHROUT
+        inx
+        cpx #5
+        bne me1
+        jmp CLRCHN
+
+; ---- find the 1581 on 8-11 (UI, message contains "1581"), carry set = none
+find    cli                     ; wait until 3 s after the reset of the C64 (TI) - with the
+fw0     lda $a0                 ; KFF2 we can run 1 s after power-on, while the drive still
+        ora $a1                 ; starts up: a drive that sees ATN before its DOS runs misses
+        bne fw0e                ; the ATN edge, holds DATA and the Kernal waits forever
+        lda $a2
+        cmp #180
+        bcc fw0
+fw0e    lda #8
+        sta fdev
+fi1     lda #0
+        sta $90
+        jsr cmdopen
+        jsr READST
+        bmi fi8
+        lda #"U"
+        jsr CHROUT
+        lda #"I"
+        jsr CHROUT
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        ldy #0
+fi2     jsr CHRIN
+        cmp #13
+        beq fi3
+        sta sbuf,y
+        iny
+        cpy #40
+        bcc fi2
+fi3     lda #0
+        sta sbuf,y
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        ldy #0
+fi4     lda sbuf,y
+        beq fi9
+        cmp #"1"
+        bne fi5
+        lda sbuf+1,y
+        cmp #"5"
+        bne fi5
+        lda sbuf+2,y
+        cmp #"8"
+        bne fi5
+        lda sbuf+3,y
+        cmp #"1"
+        bne fi5
+        clc
+        rts
+fi5     iny
+        bne fi4
+fi8     jsr CLRCHN
+        lda #15
+        jsr CLOSE
+fi9     inc fdev
+        lda fdev
+        cmp #12
+        bcc fi1
+        sec
+        rts
+
+; ---- (src) up to dve -> drive from page A * 256 on (M-W, 32 bytes per command)
+upload  sta offh
+        lda #0
+        sta off
+up      jsr cmdopen
+        lda #"M"
+        jsr CHROUT
+        lda #"-"
+        jsr CHROUT
+        lda #"W"
+        jsr CHROUT
+        lda off
+        jsr CHROUT
+        lda offh
+        jsr CHROUT
+        lda #32
+        jsr CHROUT
+        ldy #0
+upb     lda (src),y
+        jsr CHROUT
+        iny
+        cpy #32
+        bne upb
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        clc
+        lda src
+        adc #32
+        sta src
+        bcc u1
+        inc src+1
+u1      clc
+        lda off
+        adc #32
+        sta off
+        bcc u2
+        inc offh
+u2      lda src+1
+        cmp dve+1
+        bcc up
+        bne u3
+        lda src
+        cmp dve
+        bcc up
+u3      rts
+dve     .word 0
+
+; ---- results of the drive - M-R from page A (160 bytes in 4 parts of 40) -> res
+mrres   sta mrpg
+        lda #0
+        sta part
+rs1     jsr cmdopen
+        lda #"M"
+        jsr CHROUT
+        lda #"-"
+        jsr CHROUT
+        lda #"R"
+        jsr CHROUT
+        lda part
+        jsr CHROUT
+        lda mrpg
+        jsr CHROUT
+        lda #40
+        jsr CHROUT
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        ldx part
+        ldy #40
+rs2     jsr CHRIN
+        sta res,x
+        inx
+        dey
+        bne rs2
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        lda part
+        clc
+        adc #40
+        sta part
+        cmp #160
+        bcc rs1
+        rts
+mrpg    .byt 0
+
+; ---- tracks with an error (DOS count - TRACK 1-80 SIDE 0/1), time
+showres lda #13
+        jsr CHROUT
+        lda #0
+        sta bad
+        ldx #NSIDE-1            ; write protected (WD bit 6 on a track) - one message
+sr1     lda res,x
+        and #$40
+        bne sr2
+        dex
+        cpx #$ff
+        bne sr1
+        ldx #0
+        beq sr3
+sr2     inc bad
+        lda #<msgwpr
+        ldy #>msgwpr
+        jsr prs
+        jmp sr5
+sr3     lda res,x
+        beq sr4
+        stx tmp
+        inc bad
+        lda #<msgt
+        ldy #>msgt
+        jsr prs
+        lda tmp
+        lsr
+        clc
+        adc #1
+        jsr pdec
+        lda #<msgs
+        ldy #>msgs
+        jsr prs
+        lda tmp
+        and #1
+        ora #"0"
+        jsr CHROUT
+        lda #<msge
+        ldy #>msge
+        jsr prs
+        ldx tmp
+        lda res,x
+        jsr prhex
+        lda #13
+        jsr CHROUT
+        ldx tmp
+sr4     inx
+        cpx #NSIDE
+        bne sr3
+        lda bad
+        bne sr5
+        lda #<msgok
+        ldy #>msgok
+        jsr prs
+sr5     lda #<msgtm
+        ldy #>msgtm
+        jsr prs
+        lda tmin
+        jsr prhex
+        lda #":"
+        jsr CHROUT
+        lda tsec
+        jsr prhex
+        lda #"."
+        jsr CHROUT
+        lda tten
+        ora #"0"
+        jsr CHROUT
+        lda #13
+        jmp CHROUT
+
+; ---- special drive reset - $01FB = 0 (bit 7 - autoboot), then M-E $AFCA - the DOS restart behind
+; the RAM test of the 1581 ROM (vector $0194; same in 318045-02 and JiffyDOS 1581). It copies the
+; vectors $0190-$01BB from the ROM again (unhooks a resident fast loader) and skips the autoboot.
+dreset  ldx #0                  ; M-W $01FB 1 0
+        ldy #7
+        jsr dcmd
+        ldx #dme-dmw            ; M-E $AFCA
+        ldy #5
+        jsr dcmd
+        ldy #40                 ; give the drive time for the restart (~50 ms)
+dr2     ldx #0
+dr3     dex
+        bne dr3
+        dey
+        bne dr2
+        rts
+dcmd    stx dct                 ; X = offset in dmw, Y = length
+        sty dct+1
+        jsr cmdopen
+        ldx dct
+dc1     lda dmw,x
+        jsr CHROUT
+        inx
+        dec dct+1
+        bne dc1
+        jsr CLRCHN
+        lda #15
+        jmp CLOSE
+dmw     .byt "M-W", $fb, $01, 1, 0
+dme     .byt "M-E", $ca, $af
+dct     .byt 0, 0
+
+cmdopen lda #15
+        ldx fdev
+        ldy #15
+        jsr SETLFS
+        lda #0
+        jsr SETNAM
+        jsr OPEN
+        ldx #15
+        jmp CKOUT
+
+; ---- line input - X = maximum length, A/Y = buffer; input starts empty (input) or with the
+; elen characters in the buffer (inputk). RETURN ends (carry clear), RUN/STOP cancels (carry
+; set). Allowed - $20-$5F except the quote. Length -> elen
+input   pha
+        lda #0
+        sta elen
+        pla
+inputk  sta ip+1
+        sta ipw+1
+        sty ip+2
+        sty ipw+2
+        stx emax
+        ldx #0                  ; show what is there
+ia      cpx elen
+        beq ib
+ip      lda $ffff,x
+        jsr CHROUT
+        inx
+        bne ia
+ib      jsr curon
+ic      jsr getk
+        cmp #13
+        beq iret
+        cmp #3
+        beq istop
+        cmp #$14                ; DEL
+        bne id
+        ldx elen
+        beq ic
+        dec elen
+        lda #" "                ; cursor block away, back onto the last character
+        jsr CHROUT
+        lda #157
+        jsr CHROUT
+        lda #157
+        jsr CHROUT
+        jmp ib
+id      cmp #$20
+        bcc ic
+        cmp #$60
+        bcs ic
+        cmp #34
+        beq ic
+        ldx elen
+        cpx emax
+        bcs ic
+ipw     sta $ffff,x
+        inc elen
+        jsr CHROUT
+        jmp ib
+iret    lda #" "
+        jsr CHROUT
+        lda #13
+        jsr CHROUT
+        ldx elen
+        clc
+        rts
+istop   lda #" "
+        jsr CHROUT
+        lda #13
+        jsr CHROUT
+        lda #0
+        sta elen
+        sec
+        rts
+curon   lda #18                 ; reverse space as the cursor, cursor back onto it
+        jsr CHROUT
+        lda #" "
+        jsr CHROUT
+        lda #146
+        jsr CHROUT
+        lda #157
+        jmp CHROUT
+emax    .byt 0
+elen    .byt 0
+ebuf    .dsb 40, 0
+
+; ---- A (0-99) as a decimal number
+pdec    ldx #"0"-1
+pd1     inx
+        sec
+        sbc #10
+        bcs pd1
+        adc #10+"0"
+        pha
+        txa
+        cmp #"0"
+        beq pd2
+        jsr CHROUT
+pd2     pla
+        jmp CHROUT
+
+prs     sta n
+        sty n+1
+        ldy #0
+ps1     lda (n),y
+        beq ps2
+        jsr CHROUT
+        iny
+        bne ps1
+ps2     rts
+
+prhex   pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr ph1
+        pla
+        and #$0f
+ph1     cmp #10
+        bcc ph2
+        adc #6
+ph2     adc #"0"
+        jmp CHROUT
+
+; ---- texts
+#ifdef FORMAT
+msg0    .byt 147, 5, 142, 8, "RFDC1581 FORMAT ", STAMP, 13, 13, 0
+msgfn   .byt 13, "NAME (RETURN ON AN EMPTY LINE = EXIT)", 13, 0
+msgfi   .byt "ID", 13, 0
+msgfq   .byt 13, "INSERT THE DISK - ALL DATA ON IT", 13, "WILL BE LOST.", 13
+        .byt "RETURN = START, RUN/STOP = EXIT", 13, 0
+msgfp   .byt 13, "FORMATTING ...", 13, 0
+msgfa   .byt 13, "SPACE = NEXT DISK, RUN/STOP = EXIT", 13, 0
+#else
+msg0    .byt 147, 5, 142, 8, "RFDC1581 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
+msgr    .byt "REU OF AT LEAST 1 MB NEEDED", 13, 0
+msgkf   .byt ", KFF2 ON ", 0
+msgko   .byt 13, "KFF2 FIRMWARE TOO OLD -", 13, "NO SD AND IMAGE FUNCTIONS", 0
+msgcs   .byt 13, "INSERT THE SOURCE DISK", 13, "I = WRITE AN IMAGE (SD OR REU)", 13
+        .byt "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
+msgnt   .byt 13, "READING NEEDS A PAL C64", 13, 0
+msgrp   .byt 13, "READING ...", 13, 0
+msgct   .byt 13, "INSERT THE TARGET DISK", 13, 0
+msgcv   .byt "S = SAVE AS IMAGE ON SD", 13, 0
+msgcg   .byt "RUN/STOP = EXIT, OTHER KEY = WRITE", 13, 0
+msgnd   .byt 13, "NO D81 IN THE REU", 13, 0
+msget   .byt "THE D81 HAS ERRORS IN ITS ERROR TABLE -", 13, "THEY ARE NOT WRITTEN.", 13, 0
+msgwp   .byt 13, "WRITING ...", 13, 0
+msgce   .byt 13, 18, "THE COPY HAS ERRORS", 146, 13, 0
+msgcd   .byt 13, "DONE. PLEASE REMOVE THE DISK!", 13, 0
+msgcn   .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13
+        .byt "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
+msgjw   .byt 13, "WRITE IMAGE ", 0
+msgjd   .byt 13, "TO THE DISK IN DRIVE ", 0
+msgjq   .byt 13, 13, "INSERT THE TARGET DISK", 13, "RETURN = WRITE AND VERIFY", 13, "A = ABORT", 13, 0
+msgjm   .byt 13, "PRESS A KEY TO RETURN TO THE KFF2 MENU", 13, 0
+msgjk   .byt 13, 18, "THE JOB'S DRIVE IS THE KFF2", 146, 13, 0
+jmagic  .byt "AUTO"
+jbuf    .dsb 48, 0
+jdrv    .byt 0
+msgsv   .byt 13, "SAVE AS (RETURN WITHOUT NAME = NO)", 13, "/RFDC/", 0
+msgsw   .byt "SAVING ...", 13, 0
+msgsa   .byt "SAVED AS ", 0
+msgns   .byt 18, "NOT SAVED", 146, " ", 0
+msgil   .byt 13, "IMAGE (RETURN ON FOLDER = REU CONTENT)", 13, 0
+msgld   .byt "LOADING ...", 13, 0
+msgnl   .byt 18, "NOT LOADED", 146, " ", 0
+mark    .byt "RFDC1581 REUTEST"
+#endif
+msgn    .byt "NO 1581 ON DEVICE 8-11", 13, 0
+msgd    .byt "1581 ON DEVICE ", 0
+msgt    .byt "TRACK ", 0
+msgs    .byt " SIDE ", 0
+msge    .byt " ERROR $", 0
+msgok   .byt "ALL TRACKS OK", 13, 0
+msgwpr  .byt 13, 18, "DISK IS WRITE PROTECTED", 146, 13, 0
+msgtm   .byt "TIME ", 0
+msgx    .byt 13, "PRESS A KEY TO EXIT", 13, 0
+mecmd   .byt "M-E", $00, $03
+
+; ---- variables
+ldev    .byt 0
+kdev    .byt 0
+kapp    .byt 0
+autom   .byt 0                  ; 1 = write job from the KFF2 menu
+fdev    .byt 8
+off     .byt 0
+offh    .byt 0
+tmp     .byt 0
+tmin    .byt 0
+tsec    .byt 0
+tten    .byt 0
+side    .byt 0
+pg      .byt 0
+bad     .byt 0
+part    .byt 0
+mx      .byt 0
+lastp   .byt 0
+cnt     .byt 0, 0, 0
+ckerr   .byt 0
+i       .byt 0
+pp      .word 0
+reua    .dsb 3, 0
+ra      .dsb 3, 0
+ca      .byt 0
+rbuf    .dsb 16, 0
+rbuf2   .dsb 16, 0
+sbuf    .dsb 41, 0
+res     .dsb 160, 0
+
+; ---- drive code
+#ifdef FORMAT
+fdrv
+        .bin 0, 0, "rff.bin"
+fdrvend
+#else
+        .dsb ((*+255) & $ff00) - *, 0
+#include "txtab.inc"
+rdrv
+        .bin 0, 0, "rfr3.bin"
+rdrvend
+wdrv
+        .bin 0, 0, "rfg.bin"
+wdrvend
+wdrvn
+        .bin 0, 0, "rfgn.bin"
+wdrvnend
+#endif
+progend

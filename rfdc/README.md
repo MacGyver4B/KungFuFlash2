@@ -6,19 +6,19 @@ load disk images (D64/G64) on the SD card. User manual: [MANUAL.md](MANUAL.md).
 
 | Program | Source | Purpose |
 |---|---|---|
-| `rfdc.prg` | `c64/copy/copy.a65` | copy a disk, save/load/write images |
-| `rfdc-format.prg` | `c64/format.a65 -DWERKZEUG` | quick format with verify |
-| `rfdc-deepclean.prg` | `c64/format.a65 -DWERKZEUG -DDEEPCLEAN` | erase tracks 1-40.5, then format and rate the disk |
+| `rfdc1541.prg` | `c64/copy/copy.a65` | copy a disk, save/load/write images |
+| `rfdc1541-format.prg` | `c64/format.a65 -DWERKZEUG` | quick format with verify |
+| `rfdc1541-deepclean.prg` | `c64/format.a65 -DWERKZEUG -DDEEPCLEAN` | erase tracks 1-40.5, then format and rate the disk |
 
 The KFF2 side is in `../firmware` (REU commands `R-I/R-L/R-S`, RFDC commands
 `R-G/R-A/R-N/R-M`, conversion in the utility `g64conv.r.arm`).
 
 ## Building
 
-`make` (or `./build.sh`) needs `xa` and `python3`; `c1541` from VICE for `rfdc.d64`.
+`make` (or `./build.sh`) needs `xa` and `python3`; `c1541` from VICE for `rfdc1541.d64`.
 The output goes to `/tmp/rfdc-build` (`OUT=...`), never into the source tree.
 `STAMP=YYMMDD-HHMM` sets the build stamp shown in the title lines (default: now).
-For the KFF2 put `rfdc.prg`, `rfdc-format.prg` and `rfdc-deepclean.prg` into
+For the KFF2 put `rfdc1541.prg`, `rfdc1541-format.prg` and `rfdc1541-deepclean.prg` into
 `/utilities` on the SD card.
 
 ## Diagnostic builds
@@ -27,9 +27,9 @@ For the KFF2 put `rfdc.prg`, `rfdc-format.prg` and `rfdc-deepclean.prg` into
 
 | Program | Shows |
 |---|---|
-| `rfdc-measure.prg` | per track: time from the last track to the job start, per sector the syncs until the matching header and the time from receiving the block to the end of writing. **Writes these values into the last sector written on each track of the target disk** – the copy is no longer exact; for diagnosis only. Read the values back with RFDC and evaluate the sector bytes (table at `$0488`, layout in `drive/w3drv.a65`). |
-| `rfdc-time.prg` | as `rfdc.prg`, at the end the time per track in 10 ms. Changes nothing on the disk. |
-| `rfdc-deepclean-seam.prg` | deep clean of tracks 1-10.5 only, then the seam corrections per track (L = run-out too long, S = too short, ? = unclear, V = verify) and the run-out per zone. |
+| `rfdc1541-measure.prg` | per track: time from the last track to the job start, per sector the syncs until the matching header and the time from receiving the block to the end of writing. **Writes these values into the last sector written on each track of the target disk** – the copy is no longer exact; for diagnosis only. Read the values back with RFDC and evaluate the sector bytes (table at `$0488`, layout in `drive/w3drv.a65`). |
+| `rfdc1541-time.prg` | as `rfdc1541.prg`, at the end the time per track in 10 ms. Changes nothing on the disk. |
+| `rfdc1541-deepclean-seam.prg` | deep clean of tracks 1-10.5 only, then the seam corrections per track (L = run-out too long, S = too short, ? = unclear, V = verify) and the run-out per zone. |
 | `dump1541.prg` | saves the state of a hanging 1541 (RAM, VIAs, error channel) to the device it was loaded from, without resetting the drive (see MANUAL.md). |
 
 ## Lessons learned
