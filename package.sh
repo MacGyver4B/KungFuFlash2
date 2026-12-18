@@ -2,7 +2,9 @@
 # package.sh - firmware update and utilities folder in one zip for the SD card
 #
 #   ./package.sh       -> $OUT/kff2-<version>-<stamp>.zip with
-#                         KungFuFlash_v<version>.upd   (select it in the launcher to update)
+#                         kungfuflash_v<version>.upd   (select it in the launcher to update;
+#                                                       the firmware only checks the extension
+#                                                       and the size, so the name is lower case)
 #                         utilities/                   (copy to /utilities/ on the SD card:
 #                                                       g64conv.r.arm, dirsort.arm, RFDC)
 #
@@ -21,10 +23,11 @@ make -s -C "$R/firmware" version="$V"
 make -s -C "$R/firmware/utilities"
 OUT="$O/rfdc" "$R/rfdc/build.sh" >/dev/null
 
-P="$O/kff2-$(echo "$V" | tr 'A-Z' 'a-z')-$STAMP"
+LV=$(echo "$V" | tr 'A-Z' 'a-z')
+P="$O/kff2-$LV-$STAMP"
 rm -rf "$P" "$P.zip"
 mkdir -p "$P/utilities"
-cp "$R/firmware/build/KungFuFlash_v$V.upd" "$P/"
+cp "$R/firmware/build/KungFuFlash_v$V.upd" "$P/kungfuflash_v$LV.upd"
 cp "$R/firmware/utilities/build/g64conv.r.arm" "$R/firmware/utilities/build/dirsort.arm" "$P/utilities/"
 cp "$O/rfdc/rfdc.prg" "$O/rfdc/rfdc-format.prg" "$O/rfdc/rfdc-deepclean.prg" "$P/utilities/"
 (cd "$P" && zip -q -r "$P.zip" .)

@@ -241,7 +241,7 @@ Magic Desk Plus, EasyFlash (EAPI), Kernal emulation, Magic Formel, NTSC, diagnos
   (`make -C firmware/utilities`).
 - Python 3 is needed for `check_flash_code.py` and `mkutil.py`.
 - `./package.sh` builds firmware, utilities and RFDC and packs one zip for the SD card:
-  `KungFuFlash_v<version>.upd` and the folder `utilities/` (output in `/tmp/kff2-package`).
+  `kungfuflash_v<version>.upd` (lower case) and the folder `utilities/` (output in `/tmp/kff2-package`).
 - `main.c`, `README.md` and the linker script have CRLF line ends – keep them.
 
 ## Reserves (not done)
