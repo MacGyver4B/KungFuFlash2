@@ -278,7 +278,8 @@ typedef struct
     u16 flags;          // CFG_FLAGS
     u8 device_base;     // Drive emulation base device (12-30), 0 = default
     u8 device_extra;    // Additional device (8-11) from bus test, 0 = none
-    u16 reserved;       // Should be 0
+    u8 device_fixed;    // Additional device fixed to 8-11, 0 = automatic
+    u8 reserved;        // Should be 0
     u8 boot_type;       // CFG_BOOT_TYPE
 
     union

@@ -39,6 +39,9 @@ LUKING          = $f5af                 ; Print "SEARCHING"
 LODING          = $f5d2                 ; Print "LOADING"
 SAVING          = $f68f                 ; Print "SAVING"
 BSOUT           = $ffd2                 ; Write byte to default output
+SECOND          = $ff93                 ; Send secondary address after LISTEN
+UNLSN           = $ffae                 ; Send UNLISTEN
+LISTEN          = $ffb1                 ; Send LISTEN
 
 ; Kernal vectors
 NMINV           = $0318
@@ -178,7 +181,9 @@ _disk_mount_and_load:
         lda KFF_DATA                    ; First byte is base device number
         sta kff_device_number
         lda KFF_DATA                    ; Second byte is additional device
-        sta kff_device_extra            ; (same as base if none)
+        bne :+                          ; (same as base if none, 0 = find
+        jsr find_free_device            ; a free one on the bus now)
+:       sta kff_device_extra
 
         ldy #VECTORS_SIZE - 1           ; Store old vectors
 :       ldx vectors, y
@@ -199,6 +204,47 @@ _disk_mount_and_load:
         ldy #>main_trampoline
         jmp start_basic
 .endproc
+
+; -----------------------------------------------------------------------------
+; Additional device for a start without the launcher (autostart of a PRG, D64
+; or D81 with the automatic additional device): the bus test runs here, after
+; the reset that also reset the drives. A drive addressed while it still
+; starts up misses ATN and blocks the bus, so wait first - about 2.6 s, the
+; drives are ready about 3 s after the reset. Returns the first device of 8-11
+; that does not answer, else the base device.
+find_free_device:
+        lda #8                          ; 8 x ~0.33 s
+@wait:  ldx #0
+        ldy #0
+:       dex
+        bne :-
+        dey
+        bne :-
+        sec
+        sbc #1
+        bne @wait
+
+        lda #8
+@test:  pha
+        ldx #0
+        stx STATUS
+        jsr LISTEN                      ; LISTEN + SECOND without data,
+        lda #$6f                        ; then UNLISTEN (as the launcher's
+        jsr SECOND                      ; bus test)
+        jsr UNLSN
+        lda STATUS
+        bmi @free                       ; device not present
+        pla
+        clc
+        adc #1
+        cmp #12
+        bne @test
+        lda kff_device_number           ; none free - base device
+        bne @done
+@free:  pla
+@done:  ldx #0
+        stx STATUS
+        rts
 
 ; -----------------------------------------------------------------------------
 install_disk_vectors:
