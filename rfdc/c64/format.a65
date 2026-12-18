@@ -452,11 +452,11 @@ bnext   .word 0
 #ifdef DEEPCLEAN
         jmp start             ; $080D - KFFU table for the KFF2 menu (folder utilities)
         .byt "KFFU", 1, 1
-        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC deep clean", 0
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC1541 deep clean", 0
 #else
         jmp start             ; $080D - KFFU table for the KFF2 menu (folder utilities)
         .byt "KFFU", 1, 1
-        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC format", 0
+        .byt "U", "R", 0, 0, 0, 0, 0, 0, "RFDC1541 format", 0
 #endif
 #else
         jmp start             ; $080D - plain build (test program)
@@ -471,15 +471,15 @@ start   jsr gstart          ; remember the load device (before every SETLFS)
         jsr prt
 #ifdef DEEPCLEAN
 #ifdef NAHTLOG
-        .byt 147, 5, "RFDC DEEPCLEAN SEAM LOG ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+        .byt 147, 5, "RFDC1541 DEEPCLEAN SEAM LOG ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
 #else
-        .byt 147, 5, "RFDC DEEPCLEAN ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+        .byt 147, 5, "RFDC1541 DEEPCLEAN ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
 #endif
 #else
 #ifdef WERKZEUG
-        .byt 147, 5, "RFDC QUICK FORMAT ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
+        .byt 147, 5, "RFDC1541 QUICK FORMAT ", STAMP, 13, 13, "ALL DATA WILL BE LOST.", 13, 13, 0
 #else
-        .byt 147, 5, "RFDC - TEST 3 - QUICK FORMAT", 13, 13, 0
+        .byt 147, 5, "RFDC1541 - TEST 3 - QUICK FORMAT", 13, 13, 0
 #endif
 #endif
         ldx #0                  ; defaults
@@ -984,9 +984,9 @@ schluss jsr dclose
 #ifdef WERKZEUG
         jsr prt                 ; same settings, next disk
 #ifdef DEEPCLEAN
-        .byt 147, "RFDC DEEPCLEAN ", STAMP, 13, 13, "NAME ", 0
+        .byt 147, "RFDC1541 DEEPCLEAN ", STAMP, 13, 13, "NAME ", 0
 #else
-        .byt 147, "RFDC QUICK FORMAT ", STAMP, 13, 13, "NAME ", 0
+        .byt 147, "RFDC1541 QUICK FORMAT ", STAMP, 13, 13, "NAME ", 0
 #endif
         ldx #0
 sc2     cpx nlen
