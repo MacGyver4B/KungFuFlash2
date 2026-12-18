@@ -33,11 +33,17 @@ adds *Write to disk (RFDC1541)* to the file options (SHIFT+RETURN) of `.D64` and
 `.G64` files. `rfdc-format.prg` and `rfdc-deepclean.prg` appear as
 *RFDC1541 format* and *RFDC1541 deep clean*. Nothing has to be set up in the menu.
 
-RFDC finds the devices by itself. The KFF2 answers on device 12 and on the
-first free number of 8–11; RFDC uses the first device of 8–11 that is not
-the KFF2 and reports "1541" in its DOS message (73 after `UI`, e.g.
-`CBM DOS V2.6 1541`). Other drives (1571, 1581, SD2IEC …) are skipped. RFDC
-shows what it found:
+RFDC finds the devices by itself. It uses the first device of 8–11 that
+reports "1541" in its DOS message (73 after `UI`, e.g. `CBM DOS V2.6 1541`).
+Other drives (1571, 1581, SD2IEC …) and the KFF2 are skipped. Then it asks the
+KFF2 (on the device RFDC was loaded from, else on 12) with `R-I`. RFDC waits
+until 3 seconds after the reset of the C64 before it talks to a drive: started
+right after power-on, a 1541 may still be starting up, and a drive addressed
+then can block the serial bus.
+
+A KFF2 with an older firmware does not know `R-I` and the image functions. RFDC
+then copies without it (no images from or to SD) and shows
+`KFF2 FIRMWARE TOO OLD - NO SD AND IMAGE FUNCTIONS`. RFDC shows what it found:
 
 ```
 RFDC1541 - REU FAST DISKCOPY
