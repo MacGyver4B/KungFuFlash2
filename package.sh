@@ -19,9 +19,11 @@ V=${version:-2.XX}
 STAMP=${STAMP:-$(date +%y%m%d-%H%M)}
 export STAMP
 
-make -s -C "$R/firmware" version="$V"
-make -s -C "$R/firmware/utilities"
-OUT="$O/rfdc" "$R/rfdc/build.sh" >/dev/null
+mkdir -p "$O"
+L="$O/build.log"                        # compiler output, shown only on an error
+{ make -s -C "$R/firmware" version="$V" && make -s -C "$R/firmware/utilities" &&
+  OUT="$O/rfdc" "$R/rfdc/build.sh"; } >"$L" 2>&1 || { tail -n 40 "$L"; exit 1; }
+grep '^check_flash_code' "$L" || true
 
 LV=$(echo "$V" | tr 'A-Z' 'a-z')
 P="$O/kff2-$LV-$STAMP"
