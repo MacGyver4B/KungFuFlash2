@@ -1,0 +1,32 @@
+#!/bin/sh
+# package.sh - firmware update and utilities folder in one zip for the SD card
+#
+#   ./package.sh       -> $OUT/kff2-<version>-<stamp>.zip with
+#                         KungFuFlash_v<version>.upd   (select it in the launcher to update)
+#                         utilities/                   (copy to /utilities/ on the SD card:
+#                                                       g64conv.r.arm, dirsort.arm, RFDC)
+#
+# version=... as for make (default 2.XX). STAMP (default: now, YYMMDD-HHMM) is used for
+# the zip name and the RFDC title lines. Output in $OUT (default /tmp/kff2-package),
+# never in the source tree. Needs the tools of firmware/, launcher/ and rfdc/ (arm-none-eabi,
+# cc65, xa, python3) and zip.
+set -e
+R=$(cd "$(dirname "$0")" && pwd)
+O=${OUT:-/tmp/kff2-package}
+V=${version:-2.XX}
+STAMP=${STAMP:-$(date +%y%m%d-%H%M)}
+export STAMP
+
+make -s -C "$R/firmware" version="$V"
+make -s -C "$R/firmware/utilities"
+OUT="$O/rfdc" "$R/rfdc/build.sh" >/dev/null
+
+P="$O/kff2-$(echo "$V" | tr 'A-Z' 'a-z')-$STAMP"
+rm -rf "$P" "$P.zip"
+mkdir -p "$P/utilities"
+cp "$R/firmware/build/KungFuFlash_v$V.upd" "$P/"
+cp "$R/firmware/utilities/build/g64conv.r.arm" "$R/firmware/utilities/build/dirsort.arm" "$P/utilities/"
+cp "$O/rfdc/rfdc.prg" "$O/rfdc/rfdc-format.prg" "$O/rfdc/rfdc-deepclean.prg" "$P/utilities/"
+(cd "$P" && zip -q -r "$P.zip" .)
+echo "$P.zip"
+unzip -l "$P.zip" | sed -n '4,$p'
