@@ -1,0 +1,335 @@
+; rff.a65 - RFDC1581 format - 1581 drive code (xa), loaded to $0300, started with M-E $0300.
+; Formats all 160 tracks (80 cylinders x 2 heads) with write track - 10 sectors of 512 bytes,
+; data all 0 - and writes the first two sectors of logical track 40 (header, BAM 1+2, first
+; directory sector) from DATA ($0800-$0BFF, written by the C64 with M-W before the start).
+; No data over the bus - the C64 only waits (CLOSE returns when the drive is back in the DOS).
+; Each track is checked right after it was written - read sector 1-10 (the data is read and
+; for track 78 compared with DATA). A track with an error is written once more.
+; Results - RES+n = status of track n (0 = good; WD bits $1C/$40, bit 0 = compare error).
+; Track n = cylinder n/2, head 1 for even n (DOS side 0, logical sectors 0-19), head 0 for odd n.
+
+CIAPA   = $4000
+PB      = $4001
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+RES     = $0700                 ; 160 results
+DATA    = $0800                 ; logical track 40, sectors 0-3 (physical sectors 1-2 of track 78)
+T40     = 78                    ; track (cylinder 39, head 1) with the directory track's first half
+NTRK    = 160
+; ---- variables in the zero page $A0-$AF (saved at the start, back at the end)
+tmp     = $a0
+side    = $a1                   ; track 0-159
+trk     = $a2                   ; cylinder
+curtrk  = $a3                   ; cylinder the head is on ($FF = unknown)
+head    = $a4                   ; 1 or 0
+st      = $a5                   ; status of the track
+secn    = $a6
+racmd   = $a7                   ; write track $F8 / $FC (settle after a seek)
+wcnt    = $a8
+try     = $a9
+ptr     = $aa                   ; 2 bytes
+zs      = $0110                 ; saved zero page $A0-$AF
+
+        * = $0300
+
+start   sei
+        cld
+sa      bit PB                  ; the M-E runs while ATN is still active (UNLISTEN) - wait
+        bmi sa                  ; until ATN is released
+        lda #$02                ; DATA low while formatting - the C64 waits for the release
+        sta PB
+        ldx #$0f                ; save zero page $A0-$AF
+sz      lda $a0,x
+        sta zs,x
+        dex
+        bpl sz
+        lda CIAPA
+        and #$fb                ; motor on
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore (h = 1, step rate as the DOS)
+        jsr wdcmd
+        lda #0
+        sta side
+        sta trk
+        lda #1
+        sta head
+        lda #$ff
+        sta curtrk
+
+ntrack  lda #0
+        sta try
+nt0     lda trk                 ; seek if needed
+        cmp curtrk
+        beq nt1
+        sta WDD
+        sta curtrk
+        lda #$19                ; seek (h = 1)
+        jsr wdcmd
+        lda #$fc                ; write track with settle
+        bne nt2
+nt1     lda #$f8                ; write track
+nt2     sta racmd
+        lda CIAPA               ; head - PA bit 0 = 0 - head 1
+        and #$fe
+        ldx head
+        bne nh1
+        ora #$01
+nh1     sta CIAPA
+        lda #0
+        sta st
+        jsr ftrack
+        lda st                  ; write protected - stop, all tracks get this status
+        and #$40
+        bne wprot
+        lda side                ; the first half of logical track 40 - sectors 1 and 2
+        cmp #T40
+        bne nt3
+        lda #1
+        jsr wsec
+        lda #2
+        jsr wsec
+nt3     jsr verify
+        lda st
+        beq nt4
+        inc try                 ; error - the track once more
+        lda try
+        cmp #2
+        bcs nt4
+        lda #$f8                ; (no seek - the head is on the cylinder)
+        sta racmd
+        bne nt0+0               ; (always) - nt0 seeks only if needed
+nt4     ldx side
+        lda st
+        sta RES,x
+        inx
+        stx side
+        cpx #NTRK
+        beq fin
+        lda CIAPA               ; LED blinks per cylinder
+        eor #$40
+        sta CIAPA
+        lda head                ; next track - head 1 -> head 0 -> next cylinder
+        beq nx1
+        lda #0
+        sta head
+        jmp ntrack
+nx1     lda #1
+        sta head
+        inc trk
+        jmp ntrack
+
+wprot   ldx side
+wp1     sta RES,x
+        inx
+        cpx #NTRK
+        bne wp1
+fin     lda CIAPA
+        and #$bf                ; LED off
+        sta CIAPA
+        lda #$00                ; lines released - the C64 sees the end
+        sta PB
+        ldx #$0f                ; zero page back
+fz      lda zs,x
+        sta $a0,x
+        dex
+        bpl fz
+        cli
+        rts
+
+; ---- format the track with write track - data of all sectors $00. Layout as the 1581 (and
+; VICE) - gap 32 x $4E; per sector 12 x 0, 3 x $F5, $FE, track, side, sector, 2, $F7, 22 x $4E,
+; 12 x 0, 3 x $F5, $FB, 512 x 0, $F7, 35 x $4E; then $4E up to the index.
+ftrack  lda racmd
+        sta WDC
+        jsr dly
+        ldx #32
+        lda #$4e
+        jsr wrun
+        bcs fsx
+        lda #1
+        sta secn
+fs2     ldx #12
+        lda #0
+        jsr wrun
+        ldx #3
+        lda #$f5
+        jsr wrun
+        lda #$fe
+        jsr wb
+        lda trk
+        jsr wb
+        lda head                ; side field - head 1 = 0, head 0 = 1
+        eor #1
+        jsr wb
+        lda secn
+        jsr wb
+        lda #2
+        jsr wb
+        lda #$f7
+        jsr wb
+        ldx #22
+        lda #$4e
+        jsr wrun
+        ldx #12
+        lda #0
+        jsr wrun
+        ldx #3
+        lda #$f5
+        jsr wrun
+        lda #$fb
+        jsr wb
+        ldx #0                  ; 512 x 0
+        lda #0
+        jsr wrun
+        ldx #0
+        lda #0
+        jsr wrun
+        lda #$f7
+        jsr wb
+        ldx #35
+        lda #$4e
+        jsr wrun
+        bcs fsx
+        inc secn
+        lda secn
+        cmp #11
+        bne fs2
+fs5     lda #$4e                ; up to the index
+        jsr wb
+        bcc fs5
+fsx     lda WDC
+        and #$44                ; write protect, lost data
+        ora st
+        sta st
+        rts
+
+; ---- write sector A (1 or 2) from DATA + (A-1) * 512
+wsec    sta WDS
+        sec
+        sbc #1
+        asl
+        adc #>DATA
+        sta ptr+1
+        lda #0
+        sta ptr
+        tay
+        lda #$a8                ; write sector (h = 1)
+        sta WDC
+        jsr dly
+ws1     lda WDC
+        lsr
+        bcc ws9
+        lsr
+        bcc ws1
+        lda (ptr),y
+        sta WDD
+        iny
+        bne ws1
+        inc ptr+1
+        bne ws1                 ; (always) - the WD ends after 512 bytes (busy bit)
+ws9     lda WDC
+        and #$5c                ; write protect, RNF, CRC, lost data
+        ora st
+        sta st
+        rts
+
+; ---- check - read sector 1-10, the data is read (in track T40 sectors 1-2 compared with DATA)
+verify  lda #1
+        sta secn
+vf1     lda secn
+        sta WDS
+        ldx #0                  ; compare? (X = page offset of DATA, 0 = no)
+        lda side
+        cmp #T40
+        bne vf2
+        lda secn
+        cmp #3
+        bcs vf2
+        sbc #0                  ; (C clear) - secn - 1
+        asl
+        adc #>DATA
+        tax
+vf2     stx ptr+1
+        lda #0
+        sta ptr
+        tay
+        lda #$88                ; read sector (h = 1)
+        sta WDC
+        jsr dly
+vf3     lda WDC
+        lsr
+        bcc vf6
+        lsr
+        bcc vf3
+        lda WDD
+        ldx ptr+1
+        beq vf4
+        cmp (ptr),y
+        beq vf4
+        lda #$01                ; compare error
+        ora st
+        sta st
+vf4     ldx ptr+1               ; zero data - check it is 0
+        bne vf5
+        cmp #0
+        beq vf5
+        lda #$01
+        ora st
+        sta st
+vf5     iny
+        bne vf3
+        lda ptr+1
+        beq vf3
+        inc ptr+1
+        bne vf3                 ; (always)
+vf6     lda WDC
+        and #$1c                ; RNF, CRC, lost data
+        ora st
+        sta st
+        inc secn
+        lda secn
+        cmp #11
+        bne vf1
+        rts
+
+; ---- X times byte A to the WD (carry set = command ended)
+wrun    stx wcnt
+wr1     jsr wb
+        bcs wr2
+        dec wcnt
+        bne wr1
+wr2     rts
+
+; ---- byte A to the WD at the next DRQ; carry set = not busy any more
+wb      pha
+wb1     lda WDC
+        lsr
+        bcc wb9
+        lsr
+        bcc wb1
+        pla
+        sta WDD
+        clc
+        rts
+wb9     pla
+        sec
+        rts
+
+; ---- command A, wait until not busy, A = status
+wdcmd   sta WDC
+        jsr dly
+wc1     lda WDC
+        lsr
+        bcs wc1
+        lda WDC
+        rts
+
+dly     ldy #8
+dl1     dey
+        bne dl1
+        rts
+codeend
+        .dsb RES - *, 0         ; error here = the code has grown into RES

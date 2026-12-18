@@ -24,13 +24,13 @@ The package contains four programs:
   512 KB (1700, 1764) RFDC stops with *REU TOO SMALL - 512K NEEDED*.
   Images (saving, loading, writing from the menu) need the KFF2.
 - For images: a KFF2 with firmware 2.a7 or later, and on the SD card the
-  folder `/utilities/` with `g64conv.r.arm` and `rfdc.prg`. `/RFDC/` is the
+  folder `/utilities/` with `g64conv.r.arm` and `rfdc1541.prg`. `/RFDC/` is the
   default folder for images.
 
 **Utility menu.** Programs in `/utilities/` carry a small table that the
-KFF2 reads: `rfdc.prg` appears in the utility menu (F3) as *RFDC1541 copy* and
+KFF2 reads: `rfdc1541.prg` appears in the utility menu (F3) as *RFDC1541 copy* and
 adds *Write to disk (RFDC1541)* to the file options (SHIFT+RETURN) of `.D64` and
-`.G64` files. `rfdc-format.prg` and `rfdc-deepclean.prg` appear as
+`.G64` files. `rfdc1541-format.prg` and `rfdc1541-deepclean.prg` appear as
 *RFDC1541 format* and *RFDC1541 deep clean*. Nothing has to be set up in the menu.
 
 RFDC finds the devices by itself. It uses the first device of 8–11 that
@@ -171,13 +171,13 @@ with `I`.
 ## 5. Writing an image from the KFF2 menu
 
 In the SD card browser of the KFF2, select a `.D64` or `.G64` file and press
-SHIFT+RETURN. The file menu has one more entry (from the table in `rfdc.prg`):
+SHIFT+RETURN. The file menu has one more entry (from the table in `rfdc1541.prg`):
 
 ```
 Write to disk (RFDC1541)
 ```
 
-The KFF2 loads the image into the REU and starts `/utilities/rfdc.prg` (a
+The KFF2 loads the image into the REU and starts `/utilities/rfdc1541.prg` (a
 D64 needs `/utilities/g64conv.r.arm`, otherwise the menu says *Utility
 g64conv.r.arm missing in folder utilities*). RFDC uses the 1541 it finds on the bus - never the
 KFF2 itself - and asks only one question:
