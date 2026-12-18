@@ -838,7 +838,7 @@ static char * disk_reu_parse_name(char *filename)
 
 // Store the REU image path and name in the config file. Only the REU part is
 // changed, so the current directory and the mounted image are not persisted
-static void disk_reu_save_cfg(void)
+FLASH_CODE static void disk_reu_save_cfg(void)
 {
     FIL file;
     if (file_open(&file, CFG_FILENAME, FA_READ|FA_WRITE))
@@ -865,7 +865,7 @@ static void disk_reu_save_cfg(void)
 }
 
 // Connect the REU image to a file in the current directory
-static void disk_reu_set_image(const char *name)
+FLASH_CODE static void disk_reu_set_image(const char *name)
 {
     if (!dir_current(cfg_file.reu.path, sizeof(cfg_file.reu.path)))
     {
@@ -875,7 +875,7 @@ static void disk_reu_set_image(const char *name)
     cfg_file.reu.file[sizeof(cfg_file.reu.file) - 1] = 0;
 }
 
-static u8 disk_reu_load(const char *name)
+FLASH_CODE static u8 disk_reu_load(const char *name)
 {
     FILINFO file_info;
     if (!file_stat(name, &file_info))
@@ -900,7 +900,7 @@ static u8 disk_reu_load(const char *name)
 
 // Write the REU image; a .D64 name converts the G64 in the REU (lossless
 // only, otherwise no file is written). Returns a DISK_STATUS_*.
-static u8 disk_reu_write(const char *name, u8 mode)
+FLASH_CODE static u8 disk_reu_write(const char *name, u8 mode)
 {
     FIL file;
     if (!file_open(&file, name, mode))
@@ -931,7 +931,7 @@ static u8 disk_reu_write(const char *name, u8 mode)
     return closed ? status : DISK_STATUS_WRITE_ERROR;
 }
 
-static u8 disk_reu_save(char *name)
+FLASH_CODE static u8 disk_reu_save(char *name)
 {
     if (!*name)     // Write back to the connected image
     {

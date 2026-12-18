@@ -62,7 +62,7 @@ static bool diag_timeout_handler(void)
     return true;
 }
 
-static bool diag_send_result(bool saving)
+FLASH_CODE static bool diag_send_result(bool saving)
 {
     static u16 cnt = 0;
 

@@ -98,7 +98,7 @@ static u16 txt_load_file(FIL *file)
     return len;
 }
 
-static bool crt_load_header(FIL *file, CRT_HEADER *header)
+FLASH_CODE static bool crt_load_header(FIL *file, CRT_HEADER *header)
 {
     u32 len = file_read(file, header, sizeof(CRT_HEADER));
 
@@ -267,7 +267,7 @@ static s32 crt_get_offset(CRT_CHIP_HEADER *header, u16 cartridge_type)
     return offset;
 }
 
-static u8 crt_load_file(FIL *crt_file, const char *file_name, u16 cartridge_type)
+FLASH_CODE static u8 crt_load_file(FIL *crt_file, const char *file_name, u16 cartridge_type)
 {
     memset(crt_buf, 0xff, sizeof(crt_buf));
     crt_swap_init();
@@ -377,7 +377,7 @@ static u8 crt_load_file(FIL *crt_file, const char *file_name, u16 cartridge_type
     return banks_in_use;
 }
 
-static void crt_install_eapi(u16 cartridge_type)
+FLASH_CODE static void crt_install_eapi(u16 cartridge_type)
 {
     if (cartridge_type == CRT_EASYFLASH &&
         memcmp("eapi", crt_buf + EAPI_OFFSET, 4) == 0)
@@ -473,7 +473,7 @@ static bool mount_sd_card(void)
     return dir_change("/");
 }
 
-static bool load_cfg(void)
+FLASH_CODE static bool load_cfg(void)
 {
     bool result = true;
     FIL file;
@@ -638,7 +638,7 @@ static void device_bus_test(void)
     device_set_present(c64_receive_byte());
 }
 
-static char * basic_get_filename(FILINFO *file_info)
+FLASH_CODE static char * basic_get_filename(FILINFO *file_info)
 {
     char *filename = file_info->fname;
     bool comma_found = false;
@@ -751,7 +751,7 @@ static void send_prg(u16 size, const char *name)
     }
 }
 
-static u16 load_prg(char *name)
+FLASH_CODE static u16 load_prg(char *name)
 {
     if (!cfg_file.file[0] || !chdir_last())
     {
@@ -813,7 +813,7 @@ static u16 load_prg(char *name)
     return 0;
 }
 
-static bool load_crt(void)
+FLASH_CODE static bool load_crt(void)
 {
     crt_buf_invalidate();
     dbg("Loading CRT");
@@ -862,7 +862,7 @@ static bool load_crt(void)
     return true;
 }
 
-static bool load_disk(void)
+FLASH_CODE static bool load_disk(void)
 {
     if (!chdir_last())
     {
@@ -936,7 +936,7 @@ static bool load_disk(void)
     return true;
 }
 
-static bool load_txt(void)
+FLASH_CODE static bool load_txt(void)
 {
     if (!cfg_file.file[0] || !chdir_last())
     {
@@ -1169,7 +1169,7 @@ static inline bool no_autostart_prg(void)
             ((cfg_file.flags & CFG_FLAG_AUTOSTART_PRG) == 0));
 }
 
-static bool chdir_reu(void)
+FLASH_CODE static bool chdir_reu(void)
 {
     return cfg_file.reu.path[0] && dir_change(cfg_file.reu.path);
 }
@@ -1305,7 +1305,7 @@ static bool g64_is_lossless(void);
 
 // File extension for a REU image file: a G64 in the REU is saved as D64
 // if that is lossless, otherwise as G64; a D81 (RFDC1581) as D81
-static const char * reu_image_extension(void)
+FLASH_CODE static const char * reu_image_extension(void)
 {
     if (!reu_g64_length())
     {
@@ -1321,7 +1321,7 @@ static inline void clear_reu_file(void)
 
 static u8 reu_load_named(const char *name);
 
-static void autoload_reu(void)
+FLASH_CODE static void autoload_reu(void)
 {
     load_cfg();
 
@@ -1358,7 +1358,7 @@ static void autoload_reu(void)
     save_cfg();
 }
 
-static bool reu_write_file(FIL *file)
+FLASH_CODE static bool reu_write_file(FIL *file)
 {
     u32 length = reu_image_length();
     u32 len = file_write(file, reu_mem(), length);

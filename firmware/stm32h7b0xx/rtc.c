@@ -25,7 +25,7 @@ static void rtc_lock(void)
     RTC->WPR = 0xff;
 }
 
-static void rtc_init_mode(bool on)
+FLASH_CODE static void rtc_init_mode(bool on)
 {
     if (on)
     {
@@ -38,7 +38,7 @@ static void rtc_init_mode(bool on)
     }
 }
 
-static void rtc_init(void)
+FLASH_CODE static void rtc_init(void)
 {
     MODIFY_REG(RCC->CFGR, RCC_CFGR_RTCPRE, RTC_HSE_DIV << RCC_CFGR_RTCPRE_Pos);
     RCC->APB4ENR |= RCC_APB4ENR_RTCAPBEN;
@@ -108,7 +108,7 @@ static bool rtc_get(RTC_TIME *time)
 }
 
 // Years 2000-2099 (the RTC counts two digits)
-static void rtc_set(const RTC_TIME *time)
+FLASH_CODE static void rtc_set(const RTC_TIME *time)
 {
     if (time->year < 2000 || time->year > 2099 || !time->month ||
         time->month > 12 || !time->day || time->day > 31 ||

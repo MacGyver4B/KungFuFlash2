@@ -47,7 +47,7 @@ static u8 usbf_replay_len, usbf_replay_pos;
 #define USBF_PATH   ((char *)scratch_buf + 8192)
 #define USBF_PATH2  ((char *)scratch_buf + 8192 + USBF_PATH_SIZE)
 
-static bool usbf_getc(u8 *ch)
+FLASH_CODE static bool usbf_getc(u8 *ch)
 {
     cyccnt_timer_start();
     while (!usb_gotc())
@@ -62,7 +62,7 @@ static bool usbf_getc(u8 *ch)
     return true;
 }
 
-static bool usbf_read(void *buffer, size_t size)
+FLASH_CODE static bool usbf_read(void *buffer, size_t size)
 {
     u8 *ptr = (u8 *)buffer;
     while (size--)
@@ -80,7 +80,7 @@ static bool usbf_gone;      // the PC stopped reading: drop the rest
 
 // A new command from the PC while one is still sending (the user broke off
 // ef3usb and started it again): stop sending, the new command comes next
-static void usbf_check_new_command(void)
+FLASH_CODE static void usbf_check_new_command(void)
 {
     static u8 count;
     if (!(++count & 15) && usb_gotc())
@@ -89,7 +89,7 @@ static void usbf_check_new_command(void)
     }
 }
 
-static void usbf_putc(u8 ch)
+FLASH_CODE static void usbf_putc(u8 ch)
 {
     if (usbf_gone)
     {
@@ -109,7 +109,7 @@ static void usbf_putc(u8 ch)
     usb_putc(ch);
 }
 
-static void usbf_write(const void *buffer, size_t size)
+FLASH_CODE static void usbf_write(const void *buffer, size_t size)
 {
     const u8 *ptr = (const u8 *)buffer;
     while (size--)
@@ -118,13 +118,13 @@ static void usbf_write(const void *buffer, size_t size)
     }
 }
 
-static void usbf_write_u32(u32 value)
+FLASH_CODE static void usbf_write_u32(u32 value)
 {
     usbf_write(&value, 4);
 }
 
 // Length byte and string from the PC into buffer (zero terminated)
-static bool usbf_read_string(char *buffer)
+FLASH_CODE static bool usbf_read_string(char *buffer)
 {
     u8 len;
     if (!usbf_getc(&len) || !usbf_read(buffer, len))
@@ -136,7 +136,7 @@ static bool usbf_read_string(char *buffer)
     return true;
 }
 
-static u32 usbf_sum(const u8 *data, size_t size, u32 sum)
+FLASH_CODE static u32 usbf_sum(const u8 *data, size_t size, u32 sum)
 {
     while (size--)
     {
@@ -148,7 +148,7 @@ static u32 usbf_sum(const u8 *data, size_t size, u32 sum)
 
 // Create the missing directories of path (up to len), like mkdir -p.
 // Returns 0 (all there), 1 (created) or -1 (error)
-static int usbf_make_dirs(char *path, size_t len)
+FLASH_CODE static int usbf_make_dirs(char *path, size_t len)
 {
     int created = 0;
     for (size_t i = 1; i <= len; i++)
@@ -175,7 +175,7 @@ static int usbf_make_dirs(char *path, size_t len)
     return created;
 }
 
-static void usbf_put(void)
+FLASH_CODE static void usbf_put(void)
 {
     char *name = USBF_PATH2;
     char *path = USBF_PATH;
@@ -260,7 +260,7 @@ static void usbf_put(void)
     }
 }
 
-static void usbf_get(void)
+FLASH_CODE static void usbf_get(void)
 {
     char *path = USBF_PATH;
     if (!usbf_read_string(path))
@@ -309,7 +309,7 @@ static void usbf_get(void)
 }
 
 // One directory; path holds the directory, prefix the part sent to the PC
-static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
+FLASH_CODE static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
 {
     DIR dir;
     FILINFO info;
@@ -371,7 +371,7 @@ static u8 usbf_dir_list(char *path, size_t prefix, bool recursive, u8 depth)
     return status;
 }
 
-static void usbf_dir(void)
+FLASH_CODE static void usbf_dir(void)
 {
     char *path = USBF_PATH;
     u8 flags;
@@ -406,7 +406,7 @@ static void usbf_dir(void)
 // here (true), anything else is kept for the EF3 USB loader (false).
 // TST: measuring aid for the USB path to the PC. Sends size bytes of 32-bit
 // counter words (little endian) as fast as possible, the same way as DIR
-static void usbf_test(void)
+FLASH_CODE static void usbf_test(void)
 {
     u32 size;
     if (!usbf_read(&size, 4))
@@ -423,14 +423,14 @@ static void usbf_test(void)
 }
 
 // MNU: answer, then start the launcher again so it reads the directory anew
-static void usbf_menu(void)
+FLASH_CODE static void usbf_menu(void)
 {
     usbf_putc(0);
     usb_flush();
     restart_to_menu();
 }
 
-static bool usbf_command(void)
+FLASH_CODE static bool usbf_command(void)
 {
     static const char start[] = "EFSTART:";
     u8 *buf = usbf_replay_buf;
@@ -477,7 +477,7 @@ static bool usbf_command(void)
 }
 
 // Bytes kept by usbf_command go to the C64 first (main loop)
-static bool usbf_replay(void)
+FLASH_CODE static bool usbf_replay(void)
 {
     if (usbf_replay_pos >= usbf_replay_len)
     {

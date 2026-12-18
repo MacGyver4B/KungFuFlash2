@@ -107,7 +107,7 @@ static char sanitize_char(char c)
 }
 
 // From https://sta.c64.org/cbm64pettoscr.html
-static char * convert_to_screen_code(char *dest, const char *src)
+FLASH_CODE static char * convert_to_screen_code(char *dest, const char *src)
 {
     while (*src)
     {

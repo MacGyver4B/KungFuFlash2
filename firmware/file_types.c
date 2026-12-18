@@ -76,7 +76,7 @@ static u8 get_filename_length(const char *filename, u8 *extension)
     return length;
 }
 
-static u8 get_file_type(FILINFO *info)
+FLASH_CODE static u8 get_file_type(FILINFO *info)
 {
     if (info->fattrib & AM_DIR)
     {

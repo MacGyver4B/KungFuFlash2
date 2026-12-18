@@ -103,8 +103,10 @@ ITCM +1 732 B (the loader moves to flash with commit 5). Build: `make -C firmwar
 
 About 50 time-uncritical functions (SD browser, loading CRT/PRG/D64/T64, configuration,
 diagnostic output, option menus, utility loader and menus, setting the clock, `f_mkdir`)
-are placed in `.flash` and run from flash (list in `STM32H7B0VBTx_FLASH.ld`). Bus handlers,
-drive emulation, FatFs, SD driver and USB stay in the ITCM.
+are marked `FLASH_CODE` (`common.h`) and run from flash; startup code, `SystemInit` and
+`f_mkdir` are listed in `STM32H7B0VBTx_FLASH.ld`. After linking, `check_flash_code.py`
+writes the overview to `build/flash_code.txt` (function, source line, bytes in flash or
+"inlined"). Bus handlers, drive emulation, FatFs, SD driver and USB stay in the ITCM.
 
 **Firmware update:** the update erases and writes the flash. Everything that runs from the
 erase until the restart must be in the ITCM (`sd_handle_select` with the inlined

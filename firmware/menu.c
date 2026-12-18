@@ -217,7 +217,7 @@ static u8 handle_unsaved_crt(const char *file_name, void (*handle_save)(u8))
     return handle_options();
 }
 
-static u8 handle_unsaved_image(const char *file_name, void (*handle_save)(u8))
+FLASH_CODE static u8 handle_unsaved_image(const char *file_name, void (*handle_save)(u8))
 {
     OPTIONS_STATE *options = build_options("Unsaved changes",
                                            "How do you want to save changes to");
@@ -229,7 +229,7 @@ static u8 handle_unsaved_image(const char *file_name, void (*handle_save)(u8))
     return handle_options();
 }
 
-static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no)
+FLASH_CODE static u8 handle_file_options(const char *file_name, u8 file_type, u8 element_no)
 {
     const char *title = "File Options";
     const char *select_text;
@@ -348,7 +348,7 @@ static const char * to_petscii_pad(char *dest, const char *src, u8 size)
     return src;
 }
 
-static bool format_path(char *buf, bool include_file)
+FLASH_CODE static bool format_path(char *buf, bool include_file)
 {
     bool in_root = false;
     *buf++ = ' ';

@@ -21,7 +21,7 @@
 #define T64_VERSION_1_0 0x100
 #define T64_VERSION_2_0 0x200
 
-static bool t64_open(T64_IMAGE *image, const char *filename)
+FLASH_CODE static bool t64_open(T64_IMAGE *image, const char *filename)
 {
     if (!file_open(&image->file, filename, FA_READ))
     {
@@ -73,7 +73,7 @@ static bool t64_read_next(T64_IMAGE *image)
     return true;
 }
 
-static bool t64_read_dir(T64_IMAGE *image)
+FLASH_CODE static bool t64_read_dir(T64_IMAGE *image)
 {
     while (t64_read_next(image))
     {

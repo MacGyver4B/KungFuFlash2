@@ -155,7 +155,7 @@ static u8 settings_autostart_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *eleme
 
 static u8 settings_device;
 
-static const char * settings_device_text(void)
+FLASH_CODE static const char * settings_device_text(void)
 {
     char *buf = scratch_buf+ELEMENT_LENGTH;
     if (device_extra())
