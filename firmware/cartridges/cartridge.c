@@ -76,7 +76,7 @@ static u32 phi2_vic_end;
 
 #define NTSC_OR_PAL_HANDLER(name)     name##_handler
 
-static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
+FLASH_CODE static void (*crt_get_handler(u32 cartridge_type, bool vic_support)) (void)
 {
     switch (cartridge_type)
     {

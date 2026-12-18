@@ -88,7 +88,7 @@ static void d64_format_diskname(char *buffer, const char *name, u8 name_len)
     sprint(buffer, "--- ");
 }
 
-static void d64_format_entry_type(char *buffer, u8 type)
+FLASH_CODE static void d64_format_entry_type(char *buffer, u8 type)
 {
     if (!(type & D64_FILE_NO_SPLAT))
     {
@@ -112,7 +112,7 @@ static void d64_format_entry_type(char *buffer, u8 type)
     }
 }
 
-static void d64_format_entry(char *buffer, u16 blocks,
+FLASH_CODE static void d64_format_entry(char *buffer, u16 blocks,
                              const char *filename, u8 type)
 {
     // Blocks
@@ -131,7 +131,7 @@ static void d64_format_entry(char *buffer, u16 blocks,
     d64_format_entry_type(buffer, type);
 }
 
-static u8 d64_send_page(D64_STATE *state, u8 selected_element)
+FLASH_CODE static u8 d64_send_page(D64_STATE *state, u8 selected_element)
 {
     u8 element;
     for (element=0; element<MAX_ELEMENTS_PAGE; element++)
@@ -209,7 +209,7 @@ static bool d64_skip_to_page(D64_STATE *state, u8 page)
     return page_found;
 }
 
-static u8 d64_dir(D64_STATE *state)
+FLASH_CODE static u8 d64_dir(D64_STATE *state)
 {
     d64_rewind_dir(&state->d64);
     format_path(scratch_buf, true);
@@ -240,7 +240,7 @@ static u8 d64_dir(D64_STATE *state)
     return CMD_READ_DIR;
 }
 
-static u8 d64_dir_up(D64_STATE *state, bool root)
+FLASH_CODE static u8 d64_dir_up(D64_STATE *state, bool root)
 {
     cfg_file.img.element = ELEMENT_NOT_SELECTED;    // Do not auto open D64 again
     d64_close(&state->image);
@@ -290,7 +290,7 @@ static u8 d64_prev_page(D64_STATE *state)
     return CMD_READ_DIR_PAGE;
 }
 
-static D64_DIR_ENTRY *d64_find_element(D64_STATE *state, u16 element)
+FLASH_CODE static D64_DIR_ENTRY *d64_find_element(D64_STATE *state, u16 element)
 {
     if (element == 1)
     {
@@ -316,7 +316,7 @@ static D64_DIR_ENTRY *d64_find_element(D64_STATE *state, u16 element)
     return entry;
 }
 
-static u8 d64_select(D64_STATE *state, u8 flags, u8 element_no)
+FLASH_CODE static u8 d64_select(D64_STATE *state, u8 flags, u8 element_no)
 {
     u16 element = element_no + state->page * MAX_ELEMENTS_PAGE;
 

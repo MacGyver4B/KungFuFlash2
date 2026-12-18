@@ -77,7 +77,7 @@ static void util_reu_clear_updated(void)
     reu_clear_updated();
 }
 
-static bool util_dir_create(const char *path)
+FLASH_CODE static bool util_dir_create(const char *path)
 {
     FRESULT res = f_mkdir(path);
     return res == FR_OK || res == FR_EXIST;
@@ -90,12 +90,12 @@ static bool util_rtc_get(UTIL_TIME *time)
     return rtc_get((RTC_TIME *)time);
 }
 
-static void util_rtc_set(const UTIL_TIME *time)
+FLASH_CODE static void util_rtc_set(const UTIL_TIME *time)
 {
     rtc_set((const RTC_TIME *)time);
 }
 
-static void util_c64_start_prg(const char *file, bool drive_emulation)
+FLASH_CODE static void util_c64_start_prg(const char *file, bool drive_emulation)
 {
     if (strlen(file) >= sizeof(cfg_file.file) ||
         !dir_current(cfg_file.path, sizeof(cfg_file.path)))
@@ -176,12 +176,12 @@ static bool util_dir_skip(DIR *dir, FILINFO *info, FRESULT res)
     return res == FR_OK && info->fname[0];
 }
 
-static bool util_dir_first(DIR *dir, FILINFO *info, const char *pattern)
+FLASH_CODE static bool util_dir_first(DIR *dir, FILINFO *info, const char *pattern)
 {
     return util_dir_skip(dir, info, f_findfirst(dir, info, UTIL_DIR, pattern));
 }
 
-static bool util_dir_next(DIR *dir, FILINFO *info)
+FLASH_CODE static bool util_dir_next(DIR *dir, FILINFO *info)
 {
     return util_dir_skip(dir, info, f_findnext(dir, info));
 }
@@ -201,7 +201,7 @@ static u32 util_crc32(const u8 *data, u32 len)
 }
 
 // Resident: the file name ends in ".r.arm"
-static bool util_is_resident(const char *file_name)
+FLASH_CODE static bool util_is_resident(const char *file_name)
 {
     size_t len = strlen(file_name);
     return len > 6 && file_name[len-6] == '.' && (file_name[len-5] | 0x20) == 'r' &&
@@ -209,7 +209,7 @@ static bool util_is_resident(const char *file_name)
 }
 
 // Problem with the header of a utility file of file_len bytes, NULL if ok
-static const char * util_check(const UTIL_HEADER *head, u32 file_len)
+FLASH_CODE static const char * util_check(const UTIL_HEADER *head, u32 file_len)
 {
     if (head->magic != UTIL_MAGIC || head->api_version < 2 ||
         head->api_version > UTIL_API_VERSION)
@@ -241,7 +241,7 @@ static const char * util_check(const UTIL_HEADER *head, u32 file_len)
 }
 
 // Read and check the header at the start of a utility file
-static bool util_read_header(const char *file_name, UTIL_HEADER *head)
+FLASH_CODE static bool util_read_header(const char *file_name, UTIL_HEADER *head)
 {
     char path[sizeof(UTIL_DIR) + FF_MAX_LFN + 1];
     util_path(path, file_name);
@@ -260,7 +260,7 @@ static bool util_read_header(const char *file_name, UTIL_HEADER *head)
 
 // Load a utility file to addr (at most max bytes) and relocate it. Returns
 // the header in the SRD SRAM, NULL on error (the area is cleared then).
-static UTIL_HEADER * util_load(const char *file_name, u32 addr, u32 max)
+FLASH_CODE static UTIL_HEADER * util_load(const char *file_name, u32 addr, u32 max)
 {
     char path[sizeof(UTIL_DIR) + FF_MAX_LFN + 1];
     util_path(path, file_name);
@@ -345,7 +345,7 @@ static UTIL_HEADER * util_load(const char *file_name, u32 addr, u32 max)
     return util;
 }
 
-static const UTIL_HEADER * util_find_resident(const char *name)
+FLASH_CODE static const UTIL_HEADER * util_find_resident(const char *name)
 {
     for (u8 i=0; i<util_resident_count; i++)
     {
@@ -359,7 +359,7 @@ static const UTIL_HEADER * util_find_resident(const char *name)
 
 // Utility of a file in /utilities: resident, already in the area, or
 // loaded into the area now. head: the header read from the file.
-static const UTIL_HEADER * util_get(const char *file_name, const UTIL_HEADER *head)
+FLASH_CODE static const UTIL_HEADER * util_get(const char *file_name, const UTIL_HEADER *head)
 {
     const UTIL_HEADER *util = util_find_resident(head->name);
     if (util)
@@ -379,7 +379,7 @@ static const UTIL_HEADER * util_get(const char *file_name, const UTIL_HEADER *he
 }
 
 // Utility by name (the name in its header, not the file name)
-static const UTIL_HEADER * util_find(const char *name)
+FLASH_CODE static const UTIL_HEADER * util_find(const char *name)
 {
     const UTIL_HEADER *util = util_find_resident(name);
     if (util || (util_loaded && strcmp(util_loaded->name, name) == 0))
@@ -404,7 +404,7 @@ static const UTIL_HEADER * util_find(const char *name)
 
 // After an entry of a utility ran from the menu: back to the menu, or start
 // the program requested with c64_start_prg()
-static u8 util_entry_done(void)
+FLASH_CODE static u8 util_entry_done(void)
 {
     if (!util_start_prg)
     {
@@ -420,7 +420,7 @@ static u8 util_entry_done(void)
     return CMD_WAIT_SYNC;
 }
 
-static void utilities_init(void)
+FLASH_CODE static void utilities_init(void)
 {
     // The SRD SRAM has no clock after reset (RM0455, RCC_AHB4ENR.SRDSRAMEN)
     RCC->AHB4ENR |= RCC_AHB4ENR_SRDSRAMEN;

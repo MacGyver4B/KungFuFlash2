@@ -23,7 +23,7 @@ static OPTIONS_ELEMENT *elements = (OPTIONS_ELEMENT *)(scratch_buf +
 
 static char *options_filename = scratch_buf + sizeof(scratch_buf) - 256;
 
-static u8 options_dir(OPTIONS_STATE *state)
+FLASH_CODE static u8 options_dir(OPTIONS_STATE *state)
 {
     scratch_buf[0] = ' ';
     to_petscii_pad(scratch_buf + 1, state->title, DIR_NAME_LENGTH-1);
@@ -143,7 +143,7 @@ static OPTIONS_ELEMENT * options_add_element(OPTIONS_STATE *state, options_func 
     return element;
 }
 
-static OPTIONS_ELEMENT * options_add_text_element(OPTIONS_STATE *state, options_func callback, const char *text)
+FLASH_CODE static OPTIONS_ELEMENT * options_add_text_element(OPTIONS_STATE *state, options_func callback, const char *text)
 {
     OPTIONS_ELEMENT *element = options_add_element(state, callback);
     options_element_text(element, text);
@@ -161,7 +161,7 @@ static inline void options_add_empty(OPTIONS_STATE *state)
     options_add_text(state, "");
 }
 
-static void options_add_text_block(OPTIONS_STATE *state, const char *text)
+FLASH_CODE static void options_add_text_block(OPTIONS_STATE *state, const char *text)
 {
     do
     {

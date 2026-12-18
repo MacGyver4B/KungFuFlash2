@@ -26,7 +26,7 @@ static void t64_format_entry(char *buffer, T64_ENTRY *entry)
     d64_format_entry(buffer, blocks, entry->filename, entry->file_type);
 }
 
-static u8 t64_send_page(T64_STATE *state, u8 selected_element)
+FLASH_CODE static u8 t64_send_page(T64_STATE *state, u8 selected_element)
 {
     u8 element;
     for (element=0; element<MAX_ELEMENTS_PAGE; element++)
@@ -87,7 +87,7 @@ static bool t64_skip_to_page(T64_STATE *state, u8 page)
     return page_found;
 }
 
-static u8 t64_dir(T64_STATE *state)
+FLASH_CODE static u8 t64_dir(T64_STATE *state)
 {
     t64_rewind_dir(&state->image);
     format_path(scratch_buf, true);
@@ -118,7 +118,7 @@ static u8 t64_dir(T64_STATE *state)
     return CMD_READ_DIR;
 }
 
-static u8 t64_dir_up(T64_STATE *state, bool root)
+FLASH_CODE static u8 t64_dir_up(T64_STATE *state, bool root)
 {
     cfg_file.img.element = ELEMENT_NOT_SELECTED;    // Do not auto open T64 again
     t64_close(&state->image);
@@ -199,7 +199,7 @@ static void t64_sanitize_filename(char *dest, T64_STATE *state)
     dest[16] = 0;
 }
 
-static u8 t64_select(T64_STATE *state, u8 flags, u8 element_no)
+FLASH_CODE static u8 t64_select(T64_STATE *state, u8 flags, u8 element_no)
 {
     u16 element = element_no + state->page * MAX_ELEMENTS_PAGE;
 
@@ -257,7 +257,7 @@ static u8 t64_select(T64_STATE *state, u8 flags, u8 element_no)
     return CMD_WAIT_SYNC;
 }
 
-static void t64_open_image(const char *file_name)
+FLASH_CODE static void t64_open_image(const char *file_name)
 {
     if (!t64_open(&t64_state.image, file_name))
     {

@@ -25,6 +25,12 @@
 #define FORCE_INLINE __attribute__((always_inline)) static inline
 #define NO_RETURN __attribute__((noreturn)) static void
 
+// Code that runs from the flash instead of the ITCM, to keep the ITCM free.
+// Only for code that is not time critical and never runs while the flash is
+// written (firmware update) or while a cartridge is active.
+// check_flash_code.py lists all of it after linking and checks the update.
+#define FLASH_CODE __attribute__((section(".flash.text")))
+
 #define ARRAY_COUNT(array) (sizeof(array) / sizeof(*(array)))
 
 typedef uint64_t u64;

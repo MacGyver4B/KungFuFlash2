@@ -74,7 +74,7 @@ static void sd_send_not_found(SD_STATE *state)
     c64_send_data(scratch_buf, ELEMENT_LENGTH);
 }
 
-static u8 sd_send_page(SD_STATE *state, u8 selected_element)
+FLASH_CODE static u8 sd_send_page(SD_STATE *state, u8 selected_element)
 {
     bool send_dot_dot = !state->in_root && state->page_no == 0;
     bool send_not_found = state->page_no == 0;
@@ -130,7 +130,7 @@ static u8 sd_send_page(SD_STATE *state, u8 selected_element)
     return element;
 }
 
-static void sd_dir_open(SD_STATE *state)
+FLASH_CODE static void sd_dir_open(SD_STATE *state)
 {
     // Append star to end of search string
     size_t search_len = strlen(state->search);
@@ -220,7 +220,7 @@ static bool sd_generate_new_filename(char *filename, char *file_extension)
     return false;
 }
 
-static u8 save_updated_file(u8 flags, char *filename, char *ext, bool (*write_fn)(FIL *))
+FLASH_CODE static u8 save_updated_file(u8 flags, char *filename, char *ext, bool (*write_fn)(FIL *))
 {
     sd_send_prg_message("Saving updated image.");
 
@@ -252,13 +252,13 @@ static u8 save_updated_file(u8 flags, char *filename, char *ext, bool (*write_fn
     return res;
 }
 
-static bool write_crt_file(FIL *file)
+FLASH_CODE static bool write_crt_file(FIL *file)
 {
     return (crt_write_header(file, CRT_EASYFLASH, 1, 0, "EASYFLASH") &&
             crt_write_file(file));
 }
 
-static void sd_handle_save_updated_crt(u8 flags)
+FLASH_CODE static void sd_handle_save_updated_crt(u8 flags)
 {
     sd_send_prg_message("Saving image.");
     if (!load_cfg())
@@ -272,7 +272,7 @@ static void sd_handle_save_updated_crt(u8 flags)
     restart_to_menu();
 }
 
-static bool reu_write_d64(FIL *file)
+FLASH_CODE static bool reu_write_d64(FIL *file)
 {
     return g64_to_d64(file) == DISK_STATUS_OK;
 }
@@ -314,7 +314,7 @@ static bool sd_set_extension(char *filename, const char *ext)
     return true;
 }
 
-static void sd_handle_save_updated_reu(u8 flags)
+FLASH_CODE static void sd_handle_save_updated_reu(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
@@ -334,7 +334,7 @@ static void sd_handle_save_updated_reu(u8 flags)
     restart_to_menu();
 }
 
-static void sd_handle_save_updated_sram(u8 flags)
+FLASH_CODE static void sd_handle_save_updated_sram(u8 flags)
 {
     if (!(flags & SELECT_FLAG_CANCEL))
     {
@@ -359,7 +359,7 @@ static bool sd_crt_updated(SD_STATE *state)
     return true;
 }
 
-static bool sd_reu_updated(SD_STATE *state)
+FLASH_CODE static bool sd_reu_updated(SD_STATE *state)
 {
     if ((cfg_file.flags & CFG_FLAG_REU_DISABLED) ||
         cfg_file.boot_type == CFG_CRT ||
@@ -378,7 +378,7 @@ static bool sd_reu_updated(SD_STATE *state)
     return true;
 }
 
-static u8 sd_handle_dir(SD_STATE *state)
+FLASH_CODE static u8 sd_handle_dir(SD_STATE *state)
 {
     if (sd_crt_updated(state))
     {
@@ -482,7 +482,7 @@ static u8 sd_handle_dir(SD_STATE *state)
     return CMD_READ_DIR;
 }
 
-static u8 sd_handle_change_dir(SD_STATE *state, char *path, bool select_old)
+FLASH_CODE static u8 sd_handle_change_dir(SD_STATE *state, char *path, bool select_old)
 {
     if (select_old && !state->in_root)
     {
@@ -518,7 +518,7 @@ static u8 sd_handle_change_dir(SD_STATE *state, char *path, bool select_old)
     return sd_handle_dir(state);
 }
 
-static u8 sd_handle_dir_next_page(SD_STATE *state)
+FLASH_CODE static u8 sd_handle_dir_next_page(SD_STATE *state)
 {
     if (!state->dir_end)
     {
@@ -542,7 +542,7 @@ static u8 sd_handle_dir_next_page(SD_STATE *state)
     return CMD_READ_DIR_PAGE;
 }
 
-static u8 sd_handle_dir_prev_page(SD_STATE *state)
+FLASH_CODE static u8 sd_handle_dir_prev_page(SD_STATE *state)
 {
     if (state->page_no)
     {
@@ -607,7 +607,7 @@ static void sd_file_open(FIL *file, const char *file_name)
     }
 }
 
-static u8 sd_handle_crt_unsupported(u32 cartridge_type)
+FLASH_CODE static u8 sd_handle_crt_unsupported(u32 cartridge_type)
 {
     sprint(scratch_buf, "Unsupported %s CRT type (%u)",
            cartridge_type & CRT_C128_CARTRIDGE ? "C128" : "C64",
@@ -625,7 +625,7 @@ static bool sd_c128_only_warning(u8 flags)
     return false;
 }
 
-static u8 sd_handle_c128_only_warning(const char *file_name, u8 element)
+FLASH_CODE static u8 sd_handle_c128_only_warning(const char *file_name, u8 element)
 {
     return handle_unsupported_warning("Cartridge will only work on a C128",
         file_name, element);
@@ -985,7 +985,7 @@ static u8 sd_handle_select(SD_STATE *state, u8 flags, u8 element)
     return sd_handle_load(state, file_info.fname, file_type, flags, element);
 }
 
-static u8 sd_handle_dir_up(SD_STATE *state, bool root)
+FLASH_CODE static u8 sd_handle_dir_up(SD_STATE *state, bool root)
 {
     if (root)
     {

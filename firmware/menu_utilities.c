@@ -26,7 +26,7 @@
 * not resident is loaded when its item is used.
 ******************************************************************************/
 // One of the extensions (3 characters each, e.g. "D64G64") matches file_name
-static bool util_ext_match(const char *ext, const char *file_name)
+FLASH_CODE static bool util_ext_match(const char *ext, const char *file_name)
 {
     const char *dot = strrchr(file_name, '.');
     if (!dot || strlen(dot) != 4)
@@ -54,7 +54,7 @@ typedef struct
 
 // Next item of the given type (file_name: matching extension) of all
 // utilities, starting after file number no / item; no counts the *.arm files
-static bool util_next_item(UTIL_FOUND *found, u8 *no, char type, const char *file_name)
+FLASH_CODE static bool util_next_item(UTIL_FOUND *found, u8 *no, char type, const char *file_name)
 {
     DIR dir;
     FILINFO info;
@@ -94,7 +94,7 @@ static bool util_next_item(UTIL_FOUND *found, u8 *no, char type, const char *fil
 }
 
 // The entry point of a found item, the utility loaded if needed
-static void * util_entry(const UTIL_FOUND *found)
+FLASH_CODE static void * util_entry(const UTIL_FOUND *found)
 {
     const UTIL_HEADER *util = util_get(found->file, &found->head);
     if (!util)
@@ -105,7 +105,7 @@ static void * util_entry(const UTIL_FOUND *found)
 }
 
 // Menu element of an item: element_no = file number, flags = item index
-static u8 util_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+FLASH_CODE static u8 util_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 {
     UTIL_FOUND found;
     u8 no = element->element_no;
@@ -135,7 +135,7 @@ static u8 util_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 }
 
 // Items of type 'U' (utility menu) or 'F' (file options of file_name)
-static void util_add_items(OPTIONS_STATE *options, char type, const char *file_name)
+FLASH_CODE static void util_add_items(OPTIONS_STATE *options, char type, const char *file_name)
 {
     UTIL_FOUND found;
     found.item = 0;
@@ -151,7 +151,7 @@ static void util_add_items(OPTIONS_STATE *options, char type, const char *file_n
 // 'O': RETURN on a file the firmware does not open. False if no utility
 // opens it; otherwise *cmd is the command for the menu loop.
 // (noinline: runs from flash, called from sd_handle_select in the ITCM)
-__attribute__((noinline)) static bool util_open(const char *file_name, u8 *cmd)
+FLASH_CODE __attribute__((noinline)) static bool util_open(const char *file_name, u8 *cmd)
 {
     UTIL_FOUND found;
     u8 no = 0;
@@ -177,7 +177,7 @@ __attribute__((noinline)) static bool util_open(const char *file_name, u8 *cmd)
 // 'M': before a disk image or unknown file is mounted from the menu (current
 // directory = its folder). A new file replaces the selected one in info.
 // (noinline: runs from flash, called from sd_handle_select in the ITCM)
-__attribute__((noinline)) static u8 util_mount(FILINFO *info)
+FLASH_CODE __attribute__((noinline)) static u8 util_mount(FILINFO *info)
 {
     UTIL_FOUND found;
     u8 no = 0;
@@ -258,7 +258,7 @@ typedef struct
 } UPRG_TABLE;
 
 // Read the start of a program in /utilities and check for a KFFU table
-static bool uprg_table_open(UPRG_TABLE *table, const char *file_name)
+FLASH_CODE static bool uprg_table_open(UPRG_TABLE *table, const char *file_name)
 {
     char path[sizeof(UTIL_DIR) + FF_MAX_LFN + 1];
     util_path(path, file_name);
@@ -285,7 +285,7 @@ static bool uprg_table_open(UPRG_TABLE *table, const char *file_name)
 }
 
 // Next entry of the table, false at the end (or if the table is cut off)
-static bool uprg_table_next(UPRG_TABLE *table, UPRG_ENTRY *entry)
+FLASH_CODE static bool uprg_table_next(UPRG_TABLE *table, UPRG_ENTRY *entry)
 {
     const u8 *buf = table->buf;
     u32 pos = table->pos;
@@ -321,7 +321,7 @@ static bool uprg_table_next(UPRG_TABLE *table, UPRG_ENTRY *entry)
 }
 
 // File name of program no (counted like uprg_add) into cfg_file.file
-static bool uprg_file(u8 no)
+FLASH_CODE static bool uprg_file(u8 no)
 {
     DIR dir;
     FILINFO info;
@@ -346,7 +346,7 @@ static bool uprg_file(u8 no)
 
 // Start the program in cfg_file.file like a PRG from the SD menu (drive
 // emulation on, the current directory of the drive is /utilities)
-static u8 uprg_start(void)
+FLASH_CODE static u8 uprg_start(void)
 {
     if (!dir_change(UTIL_DIR))
     {
@@ -380,7 +380,7 @@ static bool uprg_load_g64(const char *image, u8 *status)
 
 // Action 'W': the selected image (in the current directory) into the REU -
 // D64/G64 as RFDC capture, D81 as it is - job block, then start the program no
-static u8 uprg_write_image(u8 no, const char *image)
+FLASH_CODE static u8 uprg_write_image(u8 no, const char *image)
 {
     if (!reu_enabled())
     {
@@ -451,7 +451,7 @@ static u8 uprg_write_image(u8 no, const char *image)
 
 // Menu entry of a program: run it or write the selected image (flags of the
 // element = action)
-static u8 uprg_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+FLASH_CODE static u8 uprg_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 {
     if (element->flags == 'W')
     {
@@ -470,7 +470,7 @@ static u8 uprg_select(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
 // Entries of the programs: type 'U' for the utility menu (file_name NULL) or
 // 'F' for the file options of file_name. The element keeps the program
 // number and the action.
-static void uprg_add(OPTIONS_STATE *options, u8 type, const char *file_name)
+FLASH_CODE static void uprg_add(OPTIONS_STATE *options, u8 type, const char *file_name)
 {
     DIR dir;
     FILINFO info;
@@ -502,7 +502,7 @@ static void uprg_add(OPTIONS_STATE *options, u8 type, const char *file_name)
 }
 
 // File options of file_name: ARM utilities ('F') and C64 programs ('F'/'W')
-static void utilities_add_file_options(OPTIONS_STATE *options, const char *file_name)
+FLASH_CODE static void utilities_add_file_options(OPTIONS_STATE *options, const char *file_name)
 {
     util_add_items(options, 'F', file_name);
     uprg_add(options, 'F', file_name);

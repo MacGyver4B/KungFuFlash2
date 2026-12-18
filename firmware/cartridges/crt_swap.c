@@ -96,7 +96,7 @@ static u8 crt_swap_buf[CRT_SWAP_BUF_SECTORS * 512];
 /******************************************************************************
 * Called while the CRT image is being loaded
 ******************************************************************************/
-static void crt_swap_init(void)
+FLASH_CODE static void crt_swap_init(void)
 {
     crt_swap_enabled = false;
     crt_swap_wanted = CRT_SWAP_NO_BANK;

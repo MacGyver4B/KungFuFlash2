@@ -11,7 +11,7 @@
 
 // Entry point of g64conv.r.arm, NULL if the utility (or this entry, in an
 // older version) is missing
-static void * g64conv(G64C_ENTRY entry)
+FLASH_CODE static void * g64conv(G64C_ENTRY entry)
 {
     const UTIL_HEADER *util = util_find("g64conv");
     if (!util || util->entries <= entry)
@@ -29,7 +29,7 @@ static u8 d64_to_g64(FIL *file, u32 size)
 }
 
 // Write the G64 in the REU as D64 to file. Returns a DISK_STATUS_*.
-static u8 g64_to_d64(FIL *file)
+FLASH_CODE static u8 g64_to_d64(FIL *file)
 {
     u8 (*f)(FIL *) = g64conv(G64C_G64_TO_D64);
     return f ? f(file) : DISK_STATUS_UNSUPPORTED;
@@ -43,7 +43,7 @@ static bool g64_is_lossless(void)
 }
 
 // Make the G64 in the REU write-ready for RFDC (no effect on other images)
-static void g64_align(void)
+FLASH_CODE static void g64_align(void)
 {
     void (*f)(void) = g64conv(G64C_ALIGN);
     if (f)
@@ -97,7 +97,7 @@ static bool is_d81_name(const char *name)
 // Load an REU image by name: D64 is converted to G64 (needs g64conv.r.arm), a D81
 // (RFDC1581) is loaded as it is to the start of the REU, everything else is loaded as it is.
 // Returns a DISK_STATUS_*.
-static u8 reu_load_named(const char *name)
+FLASH_CODE static u8 reu_load_named(const char *name)
 {
     if (is_d81_name(name))
     {
