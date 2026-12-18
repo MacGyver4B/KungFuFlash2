@@ -571,10 +571,27 @@ static u8 device_base(void)
     return device;
 }
 
+// Additional device 8-11 set in the settings, 0 = automatic (bus test)
+static u8 device_fixed(void)
+{
+    u8 device = cfg_file.device_fixed;
+    return (device >= 8 && device <= 11) ? device : 0;
+}
+
+// True once the bus test ran in this start (menu); without it (autostart)
+// the result of an earlier start may be out of date
+static bool device_tested;
+
 static u8 device_extra(void)
 {
-    u8 device = cfg_file.device_extra;
-    if (device < 8 || device > 11)
+    u8 device = device_fixed();
+    if (device)
+    {
+        return device;
+    }
+
+    device = cfg_file.device_extra;
+    if (!device_tested || device < 8 || device > 11)
     {
         device = 0;
     }
@@ -604,13 +621,19 @@ static void device_set_present(u8 present)
         }
     }
 
+    device_tested = true;
     dbg("Bus test: %x, extra device %u", present, cfg_file.device_extra);
 }
 
 // Bus test while the menu is still running, before the reset that also
-// resets the drives
+// resets the drives (only for the automatic additional device)
 static void device_bus_test(void)
 {
+    if (device_fixed())
+    {
+        return;
+    }
+
     c64_send_command(CMD_BUS_TEST);
     device_set_present(c64_receive_byte());
 }
@@ -640,6 +663,19 @@ static char * basic_get_filename(FILINFO *file_info)
     return filename;
 }
 
+// Additional device for the C64 (disk.s): the device, the base device if
+// none, or 0 - automatic without a bus test in this start (autostart of a
+// PRG, D64 or D81): the C64 tests the bus itself after the reset, once the
+// drives have started up. CRT and Kernal starts do not get here.
+static u8 device_c64(void)
+{
+    if (!device_fixed() && !device_tested)
+    {
+        return 0;
+    }
+    return device_start();
+}
+
 static void basic_load(const char *filename)
 {
     u8 device = device_start();
@@ -647,13 +683,13 @@ static void basic_load(const char *filename)
     // Devices for the drive emulation followed by BASIC commands to run at
     // start-up
     sprint((char *)KFF_BUF, "%c%cLOAD\"%s\",%u,1%cRUN\r%c", device_base(),
-           device, filename, device, 0, 0);
+           device_c64(), filename, device, 0, 0);
 }
 
 static void basic_no_commands(void)
 {
     // Devices for the drive emulation, no BASIC commands at start-up
-    sprint((char *)KFF_BUF, "%c%c%c", device_base(), device_start(), 0);
+    sprint((char *)KFF_BUF, "%c%c%c", device_base(), device_c64(), 0);
 }
 
 static void basic_loading(const char *filename)

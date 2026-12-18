@@ -179,6 +179,38 @@ static u8 settings_device_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element,
     return settings_refresh(element, settings_device_text());
 }
 
+static u8 settings_extra;
+
+// Additional device 8-11: automatic (first free one at the bus test before
+// the drive emulation starts) or fixed
+static const char * settings_extra_text(void)
+{
+    char *buf = scratch_buf+ELEMENT_LENGTH;
+    if (settings_extra)
+    {
+        sprint(buf, "%u", settings_extra);
+    }
+    else
+    {
+        strcpy(buf, "auto");
+    }
+    return setting_print("Extra device (8-11)", buf);
+}
+
+static u8 settings_extra_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
+{
+    if (!settings_extra)
+    {
+        settings_extra = 8;
+    }
+    else if (++settings_extra > 11)
+    {
+        settings_extra = 0;
+    }
+
+    return settings_refresh(element, settings_extra_text());
+}
+
 static const char * settings_pla_text(void)
 {
     return setting_print("PLA for Kernal emulation",
@@ -203,6 +235,7 @@ static u8 settings_save(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags
 {
     cfg_file.flags = settings_flags;
     cfg_file.device_base = settings_device;
+    cfg_file.device_fixed = settings_extra;
 
     sd_send_prg_message("Saving settings.");
     save_cfg();
@@ -215,6 +248,7 @@ static u8 handle_settings(void)
 {
     settings_flags = cfg_file.flags;
     settings_device = device_base();
+    settings_extra = device_fixed();
 
     OPTIONS_STATE *options = options_init("Settings");
     options_add_empty(options);
@@ -225,6 +259,7 @@ static u8 handle_settings(void)
     options_add_text_element(options, settings_autostart_pxx_change, settings_autostart_pxx_text());
     options_add_text_element(options, settings_autostart_change, settings_autostart_text());
     options_add_text_element(options, settings_device_change, settings_device_text());
+    options_add_text_element(options, settings_extra_change, settings_extra_text());
     options_add_text_element(options, settings_basic_change, settings_basic_text());
     options_add_text_element(options, settings_clear_ram_change, settings_clear_ram_text());
     options_add_text_element(options, settings_pla_change, settings_pla_text());
