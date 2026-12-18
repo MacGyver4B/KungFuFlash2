@@ -13,6 +13,9 @@
 #define RFDC_JOB_SIZE   48
 #define RFDC_RET        0x5ff80     // folder/file to return to after the job (R-M)
 #define RFDC_RET_SIZE   128
+// The same for a D81 (RFDC1581): after the D81 and its error table ($0C8C80)
+#define RFDC81_JOB      0xc9000
+#define RFDC81_RET      0xc9040
 #define RFDC_HDR        10
 #define RFDC_DATA       325
 

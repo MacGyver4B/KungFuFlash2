@@ -1094,14 +1094,16 @@ static u32 disk_reu_name(DISK_CHANNEL *channel)
 }
 
 // R-M: back to the launcher (RFDC done) - REU unchanged for the user, folder
-// and file the job was started from (RFDC_RET) become the current ones
+// and file the job was started from (RFDC_RET, with a D81 in the REU
+// RFDC81_RET) become the current ones
 static void disk_reu_menu(void)
 {
     reu_clear_updated();
     u8 *reu = reu_mem();
-    if (reu && memcmp(reu + RFDC_RET, "RET", 3) == 0)
+    u8 *ret = reu ? reu + (reu_is_d81() ? RFDC81_RET : RFDC_RET) : NULL;
+    if (ret && memcmp(ret, "RET", 3) == 0)
     {
-        const char *path = (const char *)reu + RFDC_RET + 3;
+        const char *path = (const char *)ret + 3;
         const char *file = path + strlen(path) + 1;
         if (strlen(path) < sizeof(cfg_file.path) && strlen(file) < sizeof(cfg_file.file))
         {
@@ -1110,7 +1112,7 @@ static void disk_reu_menu(void)
             cfg_file.boot_type = CFG_NONE;
             save_cfg();
         }
-        memset(reu + RFDC_RET, 0, RFDC_RET_SIZE);
+        memset(ret, 0, RFDC_RET_SIZE);
     }
     restart_to_menu();
 }
