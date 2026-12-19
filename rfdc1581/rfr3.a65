@@ -121,9 +121,12 @@ mt      lda ENC,x
         lda #$ff
         sta curtrk
         lda #0
+        sta nfail
+#ifdef SLOWREAD
+        lda #1                  ; test build - fallback mode for the whole disk (sending only
+#endif                          ; between sectors, not tied to the timing of the WD bytes)
         sta slow
         sta perm
-        sta nfail
 
 nside   lda #0
         sta try

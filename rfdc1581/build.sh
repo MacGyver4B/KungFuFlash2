@@ -19,6 +19,7 @@ python3 -I genf3.py 40 78 pal > /dev/null
 python3 -I genck.py > /dev/null
 python3 -I gendly.py 16
 x -l rfr3.lab -o rfr3.bin rfr3.a65
+x -DSLOWREAD=1 -l rfr3s.lab -o rfr3s.bin rfr3.a65
 # write - packet routines, NTSC and PAL drive code (the C64 part is the same)
 python3 -I genp.py 68 ntsc > /dev/null
 x -DNSIDE=160 -l rfgn.lab -o rfgn.bin rfg.a65
@@ -29,6 +30,8 @@ x -l rff.lab -o rff.bin rff.a65
 # C64
 x -l rfdc1581.lab -o rfdc1581.prg rfdc1581.a65
 x -DFORMAT=1 -l rfdc1581-format.lab -o rfdc1581-format.prg rfdc1581.a65
+# test build: read only with the fallback (slow) way - for drives whose WD timing differs
+x -DSLOWREAD=1 -l rfdc1581-slow.lab -o rfdc1581-slow.prg rfdc1581.a65
 python3 -I - <<'P'
 import os
 def lab(f): return {l.split(',')[0].strip(): int(l.split(',')[1], 16) for l in open(f) if l.strip()}
