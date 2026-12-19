@@ -54,6 +54,11 @@ if [ "$1" = diag ]; then
     size_is w3mess.bin 1440
     x -DMESS=1 -o rfdc1541-measure.prg copy.a65
     x -DZEIT=1 -o rfdc1541-time.prg copy.a65
+    x -DLASTTR=40 -DDIAG=1 -l n3drv-diag.lab -o n3drv-diag.bin "$R/drive/n3drv.a65"
+    size_max n3drv-diag.bin 251        # $05FB- is the track mask
+    FH=$(python3 -I -c "import re;print(int(re.search(r'^fh, 0x([0-9a-f]+)',open('n3drv-diag.lab').read(),re.M).group(1),16))")
+    x -DFH=$FH -o n3diag.bin "$R/drive/n3diag.a65"
+    size_max n3diag.bin 128
     x -DDIAG=1 -o rfdc1541-diag.prg copy.a65
     x -DDEEPCLEAN=1 -DWERKZEUG=1 -DNAHTLOG=1 -o rfdc1541-deepclean-seam.prg format.a65
     x -o dump1541.prg dump1541.a65

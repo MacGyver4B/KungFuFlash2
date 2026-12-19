@@ -1,0 +1,70 @@
+; n3diag.a65 - 1541 - diagnostic part of n3drv (build.sh diag, rfdc1541-diag.prg) (xa)
+;
+; n3drv -DDIAG jumps here when the first byte after a sync is neither $52 (header)
+; nor $55 (data block). The byte is recorded (first 16), then back to fh. After 50
+; such syncs the 16 bytes, DSKCNT and ACR2 (18 bytes) are sent with
+; the normal byte protocol (mark, 4 pairs 11 cycles apart, as kl in n3drv), then
+; the drive stays idle (DATA low). The C64 watchdog shows them.
+; Loaded by M-W to $0180-$01FF (the DOS stack ends at $0145; w3drv uses $0146-$01FF).
+; FH - address of fh in n3drv -DDIAG (from build.sh).
+
+PB      = $1800
+DSKCNT  = $1c00
+DATA2   = $1c01
+ACR2    = $1c0b
+T0      = $0300
+T1      = $0400
+T2      = $0600
+T3      = $0700
+NREC    = 16
+NFAIL   = 50
+NSEND   = NREC+2
+
+        * = $0180
+
+dfail   ldx dcnt
+        cpx #NREC
+        bcs df1
+        sta dbuf,x
+        inc dcnt
+df1     inc dtot
+        lda dtot
+        cmp #NFAIL
+        bcs dsend
+        jmp FH
+
+dsend   lda DSKCNT
+        sta dbuf+NREC
+        lda ACR2
+        sta dbuf+NREC+1
+        ldx #0
+ds1     ldy dbuf,x
+        lda #$00
+        sta PB                  ; M - DATA released
+        bit $00
+        lda T0,y
+        sta PB                  ; M+11  pair 0
+        bit $00
+        lda T1,y
+        sta PB                  ; M+22  pair 1
+        bit $00
+        lda T2,y
+        sta PB                  ; M+33  pair 2
+        bit $00
+        lda T3,y
+        sta PB                  ; M+44  pair 3
+        nop
+        bit $00
+        lda #$02
+        sta PB                  ; M+55  end - DATA low
+        ldy #8                  ; pause, more than the 74 cycles of kl
+dw      dey
+        bne dw
+        inx
+        cpx #NSEND
+        bne ds1
+dh      jmp dh                  ; stay idle - the C64 watchdog reports
+
+dcnt    .byt 0
+dtot    .byt 0
+dbuf    .dsb NSEND, 0
