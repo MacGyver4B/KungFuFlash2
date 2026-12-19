@@ -2098,7 +2098,12 @@ msgfq   .byt 13, "INSERT THE DISK - ALL DATA ON IT", 13, "WILL BE LOST.", 13
 msgfp   .byt 13, "FORMATTING ...", 13, 0
 msgfa   .byt 13, "SPACE = NEXT DISK, RUN/STOP = EXIT", 13, 0
 #else
+#ifdef SLOWREAD
+msg0    .byt 147, 5, 142, 8, "RFDC1581 - REU FAST DISKCOPY ", STAMP, 13
+        .byt "TEST: READ ONLY THE SLOW WAY", 13, 13, 0
+#else
 msg0    .byt 147, 5, 142, 8, "RFDC1581 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
+#endif
 msgr    .byt "REU OF AT LEAST 1 MB NEEDED", 13, 0
 msgkf   .byt ", KFF2 ON ", 0
 msgko   .byt 13, "KFF2 FIRMWARE TOO OLD -", 13, "NO SD AND IMAGE FUNCTIONS", 0
@@ -2183,7 +2188,11 @@ fdrvend
         .dsb ((*+255) & $ff00) - *, 0
 #include "txtab.inc"
 rdrv
+#ifdef SLOWREAD
+        .bin 0, 0, "rfr3s.bin"
+#else
         .bin 0, 0, "rfr3.bin"
+#endif
 rdrvend
 wdrv
         .bin 0, 0, "rfg.bin"
