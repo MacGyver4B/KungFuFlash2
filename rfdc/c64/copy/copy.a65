@@ -596,6 +596,9 @@ mwpage  ldx pg
         lda pg
         cmp #5
         bne mwpage
+#ifdef DIAG
+        jsr dgup                ; diagnostic part of the drive code to $0180
+#endif
 mwskip  jsr mkmap               ; track mask by M-W to $0090
         jsr chk15
         ldy #0
@@ -752,7 +755,7 @@ src     lda $ffff,x
         rts
 
 #ifdef DIAG
-        .dsb 256-10, 0          ; the DIAG hooks above add 10 bytes - from here on the code is
+        .dsb 256-13, 0          ; the DIAG hooks above add 13 bytes - from here on the code is
                                 ; exactly one page later, so the timed loops keep their page layout
 #endif
 #include "k3write.a65"
@@ -1026,7 +1029,26 @@ dnmi    sty dgy
         jsr dghex
         jsr prt0
         .byt 13, "(BIT 7 = DATA, BIT 6 = CLK)", 13, 0
-        jmp wltx
+        lda dgn+1               ; bytes from the drive diagnosis (n3diag) - show the first 18
+        bne dgb0
+        lda dgy
+        beq dgb3
+dgb0    jsr prt0
+        .byt 13, "FIRST BYTES", 13, 0
+        lda bstart
+        sta dgp+2
+        ldx #0
+dgp     lda $ff00,x
+        jsr dghex
+        lda #" "
+        cpx #9
+        bne dgb1
+        lda #13
+dgb1    jsr CHROUT
+        inx
+        cpx #18
+        bne dgp
+dgb3    jmp wltx
 dgdec   ldx #"0"-1               ; 8 bit decimal, hundreds only if needed
 dgd1    inx
         sec
@@ -1064,6 +1086,18 @@ dgh1    cmp #10
         adc #6
 dgh2    adc #"0"
         jmp CHROUT
+; upload n3diag.bin to $0180-$01FF (half page, mwloop from off = $80)
+dgup    lda #<(n3dbin-$80)
+        sta src+1
+        lda #>(n3dbin-$80)
+        sta src+2
+        lda #$01
+        sta dsth
+        lda #$80
+        sta off
+        jmp mwloop
+n3dbin  .bin 0,0,"n3diag.bin"
+        .dsb 128-(*-n3dbin), 0
 dgy     .byt 0
 dgpa    .byt 0
 dgpc    .byt 0, 0
@@ -1071,7 +1105,11 @@ dgn     .byt 0, 0
 #endif
 
         .dsb (256-(*&255))&255, 0
+#ifdef DIAG
+drvbin  .bin 0,0,"n3drv-diag.bin"
+#else
 drvbin  .bin 0,0,"n3drv.bin"
+#endif
         .dsb 256-(*-drvbin),0
 p36bin  .bin 0,0,"p36.bin"         ; probe track 36 - whole page to $0500 (mwone)
         .dsb 256-(*-p36bin), 0

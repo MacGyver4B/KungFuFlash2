@@ -27,6 +27,9 @@ stype   = $8f
 map     = $05fb           ; track mask (from the C64 by M-W, end of the code page - the DOS uses $90..$94)
 
         * = $0500
+#ifdef DIAG
+DFAIL   = $0180
+#endif
 
 job     sei
         lda #$ee
@@ -60,7 +63,12 @@ fb      bvc fb
         beq fh5
         dex
         cmp #$55                ; data block -> X+1 is a header
+#ifdef DIAG
+        beq fh5
+        jmp DFAIL               ; diagnostic build - record the byte, see n3diag.a65
+#else
         bne fh
+#endif
 fh5     stx stype               ; sending starts at X+1
 
         lda #0
