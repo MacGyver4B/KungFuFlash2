@@ -3,7 +3,8 @@
 #
 #   ./build.sh          rfdc1541.prg, rfdc1541-format.prg, rfdc1541-deepclean.prg, rfdc1541.d64
 #   ./build.sh diag     also the diagnostic builds (see README.md, Diagnostic builds):
-#                       rfdc1541-measure.prg, rfdc1541-time.prg, rfdc1541-deepclean-seam.prg,
+#                       rfdc1541-measure.prg, rfdc1541-time.prg, rfdc1541-diag.prg,
+#                       rfdc1541-deepclean-seam.prg,
 #                       dump1541.prg
 #
 # Output in $OUT (default /tmp/rfdc-build), never in the source tree. STAMP
@@ -53,6 +54,7 @@ if [ "$1" = diag ]; then
     size_is w3mess.bin 1440
     x -DMESS=1 -o rfdc1541-measure.prg copy.a65
     x -DZEIT=1 -o rfdc1541-time.prg copy.a65
+    x -DDIAG=1 -o rfdc1541-diag.prg copy.a65
     x -DDEEPCLEAN=1 -DWERKZEUG=1 -DNAHTLOG=1 -o rfdc1541-deepclean-seam.prg format.a65
     x -o dump1541.prg dump1541.a65
 fi
