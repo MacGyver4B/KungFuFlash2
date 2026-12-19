@@ -158,15 +158,8 @@ static u8 settings_device;
 FLASH_CODE static const char * settings_device_text(void)
 {
     char *buf = scratch_buf+ELEMENT_LENGTH;
-    if (device_extra())
-    {
-        sprint(buf, "%u+%u", settings_device, device_extra());
-    }
-    else
-    {
-        sprint(buf, "%u", settings_device);
-    }
-    return setting_print("Disk device number", buf);
+    sprint(buf, "%u", settings_device);
+    return setting_print("Permanent drive ID", buf);
 }
 
 static u8 settings_device_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)
@@ -181,8 +174,9 @@ static u8 settings_device_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element,
 
 static u8 settings_extra;
 
-// Additional device 8-11: automatic (first free one at the bus test before
-// the drive emulation starts) or fixed
+// Secondary (floating) drive ID 8-11 next to the permanent one: automatic
+// (first free one at the bus test before the drive emulation starts, shown
+// in brackets) or fixed
 static const char * settings_extra_text(void)
 {
     char *buf = scratch_buf+ELEMENT_LENGTH;
@@ -190,11 +184,17 @@ static const char * settings_extra_text(void)
     {
         sprint(buf, "%u", settings_extra);
     }
+    else if (device_tested && cfg_file.device_extra >= 8 &&
+             cfg_file.device_extra <= 11)
+    {
+        // the launcher tested the bus when the settings were opened
+        sprint(buf, "auto (%u)", cfg_file.device_extra);
+    }
     else
     {
         strcpy(buf, "auto");
     }
-    return setting_print("Extra device (8-11)", buf);
+    return setting_print("Secondary drive ID", buf);
 }
 
 static u8 settings_extra_change(OPTIONS_STATE *state, OPTIONS_ELEMENT *element, u8 flags)

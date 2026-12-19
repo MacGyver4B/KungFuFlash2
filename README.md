@@ -131,11 +131,19 @@ or `73,...` instead of the `R-I` line.
 
 The disk drive emulation answers on two device numbers:
 
-* The base number 12-30 (default 12), set in the settings menu (F5) under *Disk device number*.
-  The settings show it together with the additional number, e.g. `12+9`.
-* An additional number: the first of 8, 9, 10, 11 on which no other device answers. It is tested
-  when a program is started or an image or directory is mounted, before the C64 is reset, and when
-  the settings are opened; if all four are in use, there is none. Programs are loaded from the additional number if there is one.
+* The permanent drive ID 12-30 (default 12), set in the settings menu (F5) under
+  *Permanent drive ID*. The drive always answers on it.
+* The secondary (floating) drive ID 8-11, set under *Secondary drive ID*:
+  * `auto` (default): the first of 8, 9, 10, 11 on which no other device answers - 8 without a
+    floppy, 9 with a floppy on 8 and so on; none if all four are in use. The settings show the
+    current one, e.g. `auto (9)`. It is tested when a program is started or an image or directory
+    is mounted, before the C64 is reset, and when the settings are opened. With an autostart of a
+    PRG, D64 or D81 (no launcher) the C64 tests the bus itself after the drives have started up
+    (about 2.6 s).
+  * `8`-`11`: always this number. Only useful if no other device is switched on with it - else
+    Kernal accesses go to the KFF2 and direct bus accesses (fast loaders) to the other device.
+
+Programs are loaded from the secondary drive ID if there is one.
 
 A program can find the device it was loaded from in `PEEK(186)`.
 
