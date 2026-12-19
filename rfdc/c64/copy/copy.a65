@@ -634,6 +634,9 @@ jt      lda stepcmd,y
         lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
         jsr jobstart
         sei
+#ifdef DIAG
+        jsr dgon                ; watchdog - NMI if a track takes longer than about 5 s
+#endif
         lda #$07                ; all lines released, VIC bank 0
         sta PA2
         lda #0                  ; wait for the drive, at most ~12 s (15 cycles per
@@ -651,7 +654,12 @@ wl      bit PA2                 ; drive ready - DATA low
         bne wl
         jmp wlto
 
-tl      lda #0                  ; buffer ends at $8000 + rest
+tl
+#ifdef DIAG
+        lda #$59                ; restart the watchdog (timer B, force load)
+        sta $dd0f
+#endif
+        lda #0                  ; buffer ends at $8000 + rest
         sta bp
         ldx trk
         sec
@@ -688,7 +696,12 @@ tr3     jsr nextrd
         cmp etr
         beq tr4
         jmp tl
-tr4     rts
+tr4
+#ifdef DIAG
+        jmp dgoff               ; watchdog off (rts there)
+#else
+        rts
+#endif
 
 ; the drive did not get ready for reading - message, end
 wlto    cli
@@ -696,7 +709,7 @@ wlto    cli
         jsr prt0
         .byt 13, 18, "THE 1541 DOES NOT ANSWER", 146, 13
         .byt "SWITCH IT OFF AND ON AGAIN.", 13, 0
-        ldx #0
+wltx    ldx #0
 wlt1    lda msgx,x
         beq wlt2
         jsr CHROUT
@@ -738,6 +751,10 @@ src     lda $ffff,x
         bne mwloop
         rts
 
+#ifdef DIAG
+        .dsb 256-10, 0          ; the DIAG hooks above add 10 bytes - from here on the code is
+                                ; exactly one page later, so the timed loops keep their page layout
+#endif
 #include "k3write.a65"
 #include "k3verify.a65"
 #include "k3bam.a65"
@@ -900,7 +917,12 @@ cpyop   cpy #0
 #ifdef ZEIT
 msgt    .byt "RFDC1541-ZEIT (TIME PER TRACK, 10 MS)", 13, 13, 0
 #else
+#ifdef DIAG
+msgt    .byt "RFDC1541 - REU FAST DISKCOPY ", STAMP, 13
+        .byt "DIAG: READ TIMEOUT 5 S PER TRACK", 13, 13, 0
+#else
 msgt    .byt "RFDC1541 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
+#endif
 #endif
 #else
 msgt    .byt "RFDC1541-MESS-T3 (NO B, 3 BYTES PER MARK)", 13
@@ -920,6 +942,133 @@ imgflag .byt 0
 msgw    .byt 13, "DONE. PLEASE REMOVE THE DISK!", 13, 0
 msga    .byt 13, 18, "TARGET ABORTED", 146, " - THE DATA IS STILL", 13, "IN THE REU.", 13, 0
 msgn    .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13, "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
+
+#ifdef DIAG
+; --- diagnostic build - watchdog for reading. CIA 2 timer B counts underflows of timer A,
+; one-shot, with NMI. Restarted at the start of every track, outside the timed receive loop,
+; so it only fires if a track hangs. Shows track, bytes received, PC and the bus lines.
+DGT     = 76                    ; 76 x 65536 cycles, about 5 s on PAL
+dgon    lda #<dnmi
+        sta $0318
+        lda #>dnmi
+        sta $0319
+        lda #$7f
+        sta $dd0d
+        lda $dd0d
+        lda #$ff
+        sta $dd04
+        sta $dd05
+        lda #DGT
+        sta $dd06
+        lda #0
+        sta $dd07
+        lda #$11                ; timer A - start, continuous, force load
+        sta $dd0e
+        lda #$59                ; timer B - start, one-shot, force load, counts timer A
+        sta $dd0f
+        lda #$82                ; NMI on timer B
+        sta $dd0d
+        rts
+dgoff   lda #$7f
+        sta $dd0d
+        lda #0
+        sta $dd0f
+        sta $dd0e
+        lda $dd0d
+        lda #$47                ; Kernal NMI vector back
+        sta $0318
+        lda #$fe
+        sta $0319
+        rts
+; NMI via Kernal $FE43 - sei, jmp indirect $0318 - stack holds P, PCL, PCH
+dnmi    sty dgy
+        lda PA2
+        sta dgpa
+        tsx
+        lda $0102,x
+        sta dgpc
+        lda $0103,x
+        sta dgpc+1
+        lda bp+1                ; prt0 uses bp - keep the counter first
+        sec
+        sbc bstart
+        sta dgn+1
+        jsr dgoff
+        cli
+        jsr lesbar
+        jsr prt0
+        .byt 13, 18, "DIAG: TIMEOUT", 146, 13, "TRACK ", 0
+        lda trk
+        jsr dgdec
+        jsr prt0
+        .byt 13, "BYTES RECEIVED $", 0
+        lda dgn+1
+        jsr dghex
+        lda dgy
+        jsr dghex
+        jsr prt0
+        .byt " OF $", 0
+        ldx trk
+        lda npages,x
+        jsr dghex
+        ldx trk
+        lda nlo,x
+        jsr dghex
+        jsr prt0
+        .byt 13, "PC $", 0
+        lda dgpc+1
+        jsr dghex
+        lda dgpc
+        jsr dghex
+        jsr prt0
+        .byt "  BUS $", 0
+        lda dgpa
+        jsr dghex
+        jsr prt0
+        .byt 13, "(BIT 7 = DATA, BIT 6 = CLK)", 13, 0
+        jmp wltx
+dgdec   ldx #"0"-1               ; 8 bit decimal, hundreds only if needed
+dgd1    inx
+        sec
+        sbc #100
+        bcs dgd1
+        adc #100
+        pha
+        cpx #"0"
+        beq dgd2
+        txa
+        jsr CHROUT
+dgd2    pla
+        ldx #"0"-1
+dgd3    inx
+        sec
+        sbc #10
+        bcs dgd3
+        adc #10
+        pha
+        txa
+        jsr CHROUT
+        pla
+        ora #"0"
+        jmp CHROUT
+dghex   pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr dgh1
+        pla
+        and #15
+dgh1    cmp #10
+        bcc dgh2
+        adc #6
+dgh2    adc #"0"
+        jmp CHROUT
+dgy     .byt 0
+dgpa    .byt 0
+dgpc    .byt 0, 0
+dgn     .byt 0, 0
+#endif
 
         .dsb (256-(*&255))&255, 0
 drvbin  .bin 0,0,"n3drv.bin"
