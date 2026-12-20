@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """RFDC1581 read way 2 - frame routines (frm.inc).
-frm: one frame = 16 WD bytes read + 8 bytes sent. Called right after a DRQ was seen (10..19
-cycles before t = 0). fsn: 8 bytes sent, no reads (free running, between sectors and after the
+frm: one frame = 16 WD bytes read + 8 bytes sent. Entered by a branch right after a DRQ was
+seen (the DRQ 5..13 cycles before t = 0; rfr3.a65 pushes the return address). The WD1772 must
+have each byte read within 23.5 us (47 cycles) of its DRQ - with the windows below and P =
+63.8..64.3 cycles per byte the latest read (byte 9) is 45 cycles after its DRQ. fsn: 8 bytes sent, no reads (free running, between sectors and after the
 side was read).
 Ring buffer $1000-$1FFF (pages and with $0f, or $10). Reads: ldy #j / lda WDD / sta (rp),y for
 j < 15, byte 15 to tmp15 (written by the next frame to (rpo),y). rp += 16 in the frame.
