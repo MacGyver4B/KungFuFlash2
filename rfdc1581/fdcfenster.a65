@@ -1,0 +1,535 @@
+; fdcfenster.a65 - fdc1581-fenster.prg - timing of a 1581 (drive CPU and WD177x) (xa)
+;
+; Purpose - a model of the real 1581 for emulators (Ultimate, VICE) - same program on a
+; real 1581 and on an emulated one, then compare. Only reads; needs a formatted disk in
+; drive 8 (track 39 side 0 is read). Drive code fdcdrv.a65 ($0300, results $0800).
+; 1. drive CPU clock - the drive toggles CLK every 20000 own cycles, the C64 times 11
+;    periods with CIA 2 timer A (screen off, IRQ blocked). PAL 9852.5 / NTSC 10227.3
+;    C64 cycles per period at exactly 2 MHz.
+; 2.-6. see fdcdrv.a65 - shown in us (timer ticks / 2).
+; Uses the bus routines directly (not the vectors the KFF2 redirects).
+
+CHROUT  = $ffd2
+GETIN   = $ffe4
+LISTEN  = $ffb1
+SECOND  = $ff93
+CIOUT   = $ffa8
+UNLSN   = $ffae
+TALK    = $ffb4
+TKSA    = $ff96
+ACPTR   = $ffa5
+UNTLK   = $ffab
+ST      = $90
+DRIVE   = 8
+src     = $fb
+NREC    = 12
+
+#include "stamp.inc"
+
+        .word $0801
+        * = $0801
+        .word bend
+        .word 10
+        .byt $9e, "2061", 0
+bend    .word 0
+
+start   lda #0
+        sta $d020
+        sta $d021
+        jsr prt
+        .byt 147, 5, "FDC1581-FENSTER ", STAMP, 13, 0
+
+w3s     lda $a1                 ; 3 s after the reset - a 1581 that is addressed while it
+        bne w3d                 ; still starts up misses ATN and blocks the bus
+        lda $a2
+        cmp #180
+        bcc w3s
+w3d     lda #<drv               ; upload to $0300, 32 bytes per M-W
+        sta src
+        lda #>drv
+        sta src+1
+        lda #$00
+        sta dst
+        lda #$03
+        sta dst+1
+u1      jsr mw32
+        lda ST
+        beq u1a
+        jmp nodev
+u1a     clc
+        lda src
+        adc #32
+        sta src
+        bcc u2
+        inc src+1
+u2      clc
+        lda dst
+        adc #32
+        sta dst
+        bcc u3
+        inc dst+1
+u3      lda src+1
+        cmp #>drvend
+        bcc u1
+        bne u4
+        lda src
+        cmp #<drvend
+        bcc u1
+
+u4      jsr prt
+        .byt "MEASURING (ABOUT 15 S) ...", 13, 0
+        jsr listen              ; M-E $0300 - starts with UNLISTEN
+        ldx #0
+me1     lda cmde,x
+        jsr CIOUT
+        inx
+        cpx #5
+        bne me1
+        sei
+        lda $d011               ; screen off - no bad lines
+        and #$ef
+        sta $d011
+        jsr UNLSN
+        jsr clock
+        lda $d011
+        ora #$10
+        sta $d011
+        cli
+        jsr waitdone
+        bcc u5
+        jsr prt
+        .byt "DRIVE DOES NOT FINISH", 13, 0
+        jmp fin
+u5      lda #$00                ; results
+        ldx #$08
+        ldy #$58
+        jsr mr
+        jsr show
+fin     jsr prt
+        .byt "PRESS A KEY", 0
+k1      jsr GETIN
+        beq k1
+        jmp ($fffc)
+
+nodev   jsr prt
+        .byt "NO DRIVE 8", 13, 0
+        rts
+
+; --- 1. clock - times of 12 CLK edges (CIA 2 timer A, down counter)
+clock   lda #$ff
+        sta $dd04
+        sta $dd05
+        lda #$11
+        sta $dd0e
+        lda $dd00
+        and #$80
+        sta dref80              ; DATA released (for waitdone)
+        lda $dd00
+        and #$40
+        sta last
+        ldx #0
+        stx nedge
+ck0     ldy #0                  ; per edge ~0.5 s timeout
+        ldx #0
+ck1     lda $dd00
+        and #$40
+        cmp last
+        bne ck2
+        dex
+        bne ck1
+        dey
+        bne ck1
+        rts                     ; timeout - nedge tells how many came
+ck2     sta last
+        ldy $dd05               ; timer - high byte must not change while reading
+        ldx $dd04
+        cpy $dd05
+        beq ck2a
+        ldy $dd05
+        ldx $dd04
+ck2a
+        txa
+        ldx nedge
+        sta tlo,x
+        tya
+        sta thi,x
+        inx
+        stx nedge
+        cpx #12
+        bne ck0
+        rts
+
+; wait until DATA goes low (busy) and released again, C = 1 after ~60 s
+waitdone lda #0
+        sta $a1
+        sta $a2
+wd1     lda $dd00
+        and #$80
+        cmp dref80
+        bne wd2
+        lda $a1
+        cmp #3
+        bcc wd1
+        sec
+        rts
+wd2     lda $dd00               ; busy - wait for release
+        and #$80
+        cmp dref80
+        beq wd3
+        lda $a1
+        cmp #14
+        bcc wd2
+        sec
+        rts
+wd3     ldx #0                  ; let the drive get back into its loop
+wd4     dex
+        bne wd4
+        clc
+        rts
+
+; --- results
+show    jsr prt
+        .byt "CLOCK (C64 CYCLES PER 20000) ", 0
+        lda nedge
+        cmp #12
+        beq sh1
+        jsr prt
+        .byt 13, "  ONLY ", 0
+        lda nedge
+        jsr pdec8
+        jsr prt
+        .byt " EDGES", 13, 0
+        jmp sh5
+sh1     lda #0                  ; sum, min, max of the 11 periods
+        sta sum
+        sta sum+1
+        sta sum+2
+        sta mx
+        sta mx+1
+        lda #$ff
+        sta mn
+        sta mn+1
+        ldx #0
+sh2     lda tlo,x               ; down counter - t[x] - t[x+1]
+        sec
+        sbc tlo+1,x
+        sta n24
+        lda thi,x
+        sbc thi+1,x
+        sta n24+1
+        lda n24
+        clc
+        adc sum
+        sta sum
+        lda n24+1
+        adc sum+1
+        sta sum+1
+        bcc sh3
+        inc sum+2
+sh3     lda n24+1
+        cmp mn+1
+        bcc sh3a
+        bne sh3b
+        lda n24
+        cmp mn
+        bcs sh3b
+sh3a    lda n24
+        sta mn
+        lda n24+1
+        sta mn+1
+sh3b    lda n24+1
+        cmp mx+1
+        bcc sh4
+        bne sh3c
+        lda n24
+        cmp mx
+        bcc sh4
+sh3c    lda n24
+        sta mx
+        lda n24+1
+        sta mx+1
+sh4     inx
+        cpx #11
+        bne sh2
+        jsr prt
+        .byt 13, "  MIN ", 0
+        lda mn
+        ldx mn+1
+        jsr pd16
+        jsr prt
+        .byt " MAX ", 0
+        lda mx
+        ldx mx+1
+        jsr pd16
+        jsr prt
+        .byt " SUM11 ", 0
+        lda sum
+        ldx sum+1
+        ldy sum+2
+        jsr pd24
+        jsr prt
+        .byt 13, "  (2 MHZ - PAL 108377, NTSC 112500)", 13, 0
+
+sh5     lda res
+        and #1
+        beq sh6
+        jsr prt
+        .byt "INDEX - NONE FOUND", 13, 0
+        jmp sh8
+sh6     jsr prt
+        .byt "INDEX US", 0
+        ldx #1
+sh7     stx ex
+        jsr prt
+        .byt " ", 0
+        ldx ex
+        jsr pus24               ; res+x .. +2, / 2
+        ldx ex
+        inx
+        inx
+        inx
+        cpx #19
+        bne sh7
+        lda #13
+        jsr CHROUT
+sh8     jsr prt
+        .byt "SEEK 0-79 US ", 0
+        ldx #$13
+        jsr pus24
+        jsr prt
+        .byt "  79-39 ", 0
+        ldx #$16
+        jsr pus24
+        jsr prt
+        .byt 13, "READ CMD-DRQ1 US ", 0
+        ldx #$19
+        jsr pus24
+        jsr prt
+        .byt " DRQ1-END ", 0
+        ldx #$1e
+        jsr pus24
+        jsr prt
+        .byt 13, "  DRQ GAP US MIN ", 0
+        lda res+$1c
+        jsr phalf
+        jsr prt
+        .byt " MAX ", 0
+        lda res+$1d
+        jsr phalf
+        jsr prt
+        .byt " STATUS $", 0
+        lda res+$21
+        jsr phex
+        jsr prt
+        .byt 13, "LATE READ D=0,4..84 STATUS (4=LOST)", 13, " ", 0
+        ldx #0
+sl1     stx ex
+        lda res+$22,x
+        jsr phex
+        ldx ex
+        inx
+        cpx #11
+        bne sl2
+        lda #13
+        jsr CHROUT
+sl2     lda #" "
+        jsr CHROUT
+        ldx ex
+        inx
+        cpx #22
+        bne sl1
+        jsr prt
+        .byt 13, "SECTOR/MS AFTER INDEX", 13, 0
+        ldx #0
+ss1     stx ex
+        lda res+$40,x
+        jsr pdec8
+        lda #"/"
+        jsr CHROUT
+        ldx ex
+        lda res+$41,x
+        jsr pdec8
+        lda #" "
+        jsr CHROUT
+        ldx ex
+        inx
+        inx
+        cpx #12
+        bne ss2
+        lda #13
+        jsr CHROUT
+ss2     cpx #2*NREC
+        bne ss1
+        lda #13
+        jsr CHROUT
+        lda res
+        and #2
+        beq ss3
+        jsr prt
+        .byt "WD TIMEOUT", 13, 0
+ss3     rts
+
+; print res+x (24 bit ticks) as us (/ 2)
+pus24   lda res+2,x
+        lsr
+        sta n24+2
+        lda res+1,x
+        ror
+        sta n24+1
+        lda res,x
+        ror
+        sta n24
+        lda n24
+        ldx n24+1
+        ldy n24+2
+        jmp pd24
+
+; A = ticks (8 bit) as us with .5
+phalf   pha
+        lsr
+        jsr pdec8
+        pla
+        lsr
+        bcc ph9
+        jsr prt
+        .byt ".5", 0
+ph9     rts
+
+; --- bus
+mw32    lda dst
+        sta cmdw+3
+        lda dst+1
+        sta cmdw+4
+        jsr listen
+        ldx #0
+mw1     lda cmdw,x
+        jsr CIOUT
+        inx
+        cpx #6
+        bne mw1
+        ldy #0
+mw2     lda (src),y
+        jsr CIOUT
+        iny
+        cpy #32
+        bne mw2
+        jmp UNLSN
+
+listen  lda #0
+        sta ST
+        lda #DRIVE
+        jsr LISTEN
+        lda #$6f
+        jmp SECOND
+
+; M-R - A/X = address, Y = count, to res
+mr      sta cmdr+3
+        stx cmdr+4
+        sty cmdr+5
+        sty sn
+        jsr listen
+        ldx #0
+mr1     lda cmdr,x
+        jsr CIOUT
+        inx
+        cpx #6
+        bne mr1
+        jsr UNLSN
+        lda #DRIVE
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+        ldx #0
+mr3     jsr ACPTR
+        sta res,x
+        inx
+        cpx sn
+        bne mr3
+        jmp UNTLK
+
+; --- output
+prt     pla
+        sta pp+1
+        pla
+        sta pp+2
+pr1     inc pp+1
+        bne pp
+        inc pp+2
+pp      lda $ffff
+        beq pr2
+        jsr CHROUT
+        jmp pr1
+pr2     lda pp+2
+        pha
+        lda pp+1
+        pha
+        rts
+
+pdec8   ldx #0
+        ldy #0
+pd16    ldy #0
+; A/X/Y = 24 bit, decimal without leading zeros
+pd24    sta n24
+        stx n24+1
+        sty n24+2
+        ldx #0                  ; digits (reverse) to dig
+pz1     lda #0                  ; n24 / 10, remainder in A
+        ldy #24
+pz2     asl n24
+        rol n24+1
+        rol n24+2
+        rol
+        cmp #10
+        bcc pz3
+        sbc #10
+        inc n24
+pz3     dey
+        bne pz2
+        sta dig,x
+        inx
+        lda n24
+        ora n24+1
+        ora n24+2
+        bne pz1
+pz4     dex
+        lda dig,x
+        ora #"0"
+        jsr CHROUT
+        cpx #0
+        bne pz4
+        rts
+
+phex    pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr hx1
+        pla
+        and #15
+hx1     cmp #10
+        bcc hx2
+        adc #6
+hx2     adc #"0"
+        jmp CHROUT
+
+dst     .word 0
+ex      .byt 0
+sn      .byt 0
+last    .byt 0
+dref80  .byt 0
+nedge   .byt 0
+n24     .dsb 3, 0
+sum     .dsb 3, 0
+mn      .word 0
+mx      .word 0
+dig     .dsb 8, 0
+tlo     .dsb 12, 0
+thi     .dsb 12, 0
+cmde    .byt "M-E", $00, $03
+cmdw    .byt "M-W", 0, 0, 32
+cmdr    .byt "M-R", 0, 0, 0
+res     .dsb $58, 0
+drv
+        .bin 0, 0, "fdcdrv.bin"
+drvend
