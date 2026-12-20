@@ -111,7 +111,11 @@ nh1     sta CIAPA
         bne nf
         jsr rdid                ; 1581 format here? Then without format, from the next sector
         bcs nf1
-        pha
+        ldx side                ; first side of the disk - sector 10 must be there too
+        bne nf2
+        jsr rd10
+        bcs nf1
+nf2     pha
         lda nexterr             ; check error of this side (from the receive)
         sta st
         jsr sstart              ; the stream of the next side starts
@@ -254,6 +258,28 @@ ra3     adc #1                  ; (C clear)
         clc
         rts
 rdx     sec
+        rts
+
+; ---- first side only (after rdid found a 1581 ID) - the IDs up to sector 10, at most 12 (more
+; than one turn). C clear and A = 1 (the sector after 10) if found, else C set (format) - a disk
+; with 9 sectors (MS-DOS, Atari ST) has the right size but no sector 10.
+rd10    lda #12
+        sta tmp
+        lda racmd               ; the settle is done - the next read addresses without it
+        and #$fb
+        sta racmd
+r10a    lda ida+2
+        cmp #10
+        beq r10ok
+        dec tmp
+        beq r10no
+        jsr rdid
+        bcc r10a
+        rts
+r10no   sec
+        rts
+r10ok   lda #1
+        clc
         rts
 
 ; ---- write the side in BUF - sectors 1-10 in order (right after the format at the index)
