@@ -4,6 +4,13 @@
 ; Per track - take any block X (remember its type), from X+1 3 revolutions
 ; of 2*S blocks each. Phase p - of every
 ; block the bytes p, p+3, p+6 ...
+; VIA2 port A latch stays on (ACR $1C0B = $41 as the DOS sets it) - $1C01 then holds
+; the first byte after the previous read of $1C01, no matter how late it is read.
+; Without the latch the byte is stable only half a bit cell after BYTE READY (1541
+; and the Ultimate; the 1541-II holds it longer) - far too short for bvc + ldy.
+; So - one read right after the end of a sync (arms the latch), every skipped
+; byte is read, and before the send loop two BYTE READYs pass unread - the loop,
+; started by the BYTE READY of byte k+2, reads byte k from the latch.
 ; Idle = DATA low ($02). Per byte - DATA released (mark), 4 pairs 11 cycles
 ; apart, DATA low (end). Pair k - DATA released = bit 2k+1,
 ; CLK released = bit 2k (tables T0..T3).
@@ -50,8 +57,7 @@ jz      asl
 fh      jsr waitsync            ; take the first block that comes, remember its type
 fh3     bit DSKCNT
         bpl fh3
-        nop
-        nop
+        lda DATA2               ; arm the latch for the first byte after the sync
         nop
         nop
         clv
@@ -87,19 +93,23 @@ bl      lda btype               ; bytes of this block and this phase
         ldy phase
 ws3     bit DSKCNT              ; end of the sync
         bpl ws3
-        nop
-        nop
+        lda DATA2               ; arm the latch for byte 0
         clv
         tya
-        beq kl0
-sk      bvc sk
+        beq kl1
+sk      bvc sk                  ; skip the bytes before this phase - read each, so the
+        lda DATA2               ; latch holds the next one
         clv
         dey
         bne sk
+kl1     bvc kl1                 ; two BYTE READYs pass unread - the latch keeps byte p
+        clv
+kl2     bvc kl2
+        clv
 kl0     lda #$00                ; A = 0 for the mark
 
-kl      bvc kl                  ; 0   byte ready
-        ldy DATA2               ; 4
+kl      bvc kl                  ; 0   byte ready (of byte k+2)
+        ldy DATA2               ; 4   byte k from the latch; arms it for byte k+1
         sta PB                  ; 8   M - DATA released (A = 0)
         bit $00
         lda T0,y
@@ -126,14 +136,11 @@ kl      bvc kl                  ; 0   byte ready
         eor #1
         sta btype
         dec blocks
-        beq be1
-        jmp bl
-be1     inc phase
+        bne bl                  ; (branches instead of jmp - room for the latch reads)
+        inc phase
         lda phase
         cmp #3
-        beq be2
-        jmp ph
-be2
+        bne ph
 
 nt      inc HDR2T               ; next track - bit from the mask, 0 = skip
         lda HDR2T

@@ -19,8 +19,8 @@ phit    = $05ff
 
 job     lda #$ee                ; read
         sta PCR2
-        lda #$40                ; port A without latch (as acroff) - with the latch $1C01 returns
-        sta ACR2                ; an old byte after a pause (the header is never recognised)
+        lda #$41                ; VIA2 port A latch on (DOS setting) - read right after the
+        sta ACR2                ; sync to arm it, then read every byte (see n3drv)
         lda DSKCNT
         and #$9f
         sta DSKCNT
@@ -43,7 +43,8 @@ ps2     bit DSKCNT
         inx
         bne ps2
         beq pend
-pr      clv
+pr      lda DATA2               ; arm the latch for the first byte
+        clv
 pb1     bvc pb1
         lda DATA2
         clv
@@ -51,6 +52,7 @@ pb1     bvc pb1
         bne pn
         ldy #3                  ; skip GCR bytes 1-3, check byte 4
 pb2     bvc pb2
+        lda DATA2               ; read each skipped byte - the latch then holds the next
         clv
         dey
         bne pb2
@@ -62,7 +64,5 @@ pb3     bvc pb3
         inc phit
 pn      dec ptry
         bne pt
-pend    lda #$41                ; latch on again (DOS)
-        sta ACR2
-        lda #1
+pend    lda #1
         jmp ERRR

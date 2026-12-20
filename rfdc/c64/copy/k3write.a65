@@ -151,7 +151,7 @@ mw47    lda w3bin+1280,x
         sei
         lda #$07                ; all lines released - drive calibrated
         sta PA2
-        jsr acroff              ; VIA2 port A without latch (copy.a65)
+        jsr acron               ; VIA2 port A latch on (copy.a65)
 #ifdef IVFY
         jsr chk15               ; step rate as for reading - M-W $1C07 = $20 (DOS IRQ ~8.2 ms
         ldy #0                  ; instead of 15 ms). Without it, writing an image (without

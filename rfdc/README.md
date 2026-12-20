@@ -41,9 +41,16 @@ where the code depends on them.
 ### 1541 hardware and DOS
 
 - **VIA2 port A latch.** The DOS runs `$1C01` with the input latch on (ACR `$1C0B`
-  = `$41`). Code that reads only every 2nd/3rd byte or after a pause then gets an
-  old byte. RFDC switches the latch off (`$40`) while it runs; the DOS reads every
-  byte and does not notice. VICE shows this only with an exact latch emulation.
+  = `$41`): the port holds the first byte after the previous read of `$1C01`. RFDC
+  keeps it on and works with it - n3drv, w3drv and p36 read `$1C01` right after the
+  end of a sync (arms the latch), read every byte they skip, and n3drv lets two BYTE
+  READYs pass unread before its send loop, so the loop (started by byte k+2) reads
+  byte k from the latch; the timed loop itself is unchanged. Without the latch
+  (`$40`, RFDC up to 2.c7) the byte is stable only half a bit cell after BYTE READY
+  (1541 with discrete logic, see the 1541 maintenance manual, and the Ultimate) -
+  too short for `bvc` + `ldy`; only the 1541-II (gate array) held it long enough.
+  VICE shows the latch only with an exact latch emulation (our VICE fork); it holds
+  the byte for the whole byte time, so the missing latch was not visible there.
 - **Tracks 36-40 and the density.** The DOS calculates a wrong zone for tracks
   36-40 (`$F24B` returns `X = $FE`), so a job there runs with density 2 instead of 0
   and `$43` (sectors) is invalid. RFDC sets density and sector count itself. A track
