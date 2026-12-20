@@ -32,21 +32,22 @@ wphase  jsr lesbar              ; screen on, readable colours, message
         sta $f6
         lda #0
         sta wabort
-        lda eflag               ; key, write protection, quick format if needed (source ID)
-        ora autoz               ; job - target already inserted ($80, only the first time)
+        lda ntr                 ; own format pass up to the last track of the image
+        sta KLAST
+        cmp #40                 ; 40 tracks - always format (the target usually has no
+        lda eflag               ; headers on 36-40, "keep headers" applies only to 1-35)
+        bcc wm00
+        ora #1
+wm00    ora autoz               ; job - target already inserted ($80, only the first time)
         ldx #0
         stx autoz
-        jsr KZIEL
+        jsr KZIEL               ; key, write protection, quick format if needed (source ID)
         bcc wm0
         lda #1
         sta wabort
         rts
-wm0     lda ntr                 ; 40 tracks - always format in the write job - the target
-        cmp #40                 ; usually has no headers on 36-40 (KZIEL formats only 1-35,
-        bne wm0a                ; "keep headers" applies only there)
-        ldx #1
-wm0a    stx ffrc                ; 1 = format every track in the write job (KZIEL)
-        lda eflag               ; the write part is always "exact" - track 1 with another ID
+wm0     lda eflag               ; ffrc stays 0 - KZIEL formats in its own pass. The write part is
+                                ; always "exact" - track 1 with another ID
                                 ; than the source is formatted again track by track (the compare
         sta eflsav              ; bytes of the blocks contain the header checksum, i.e. the ID -
         lda #1                  ; with other headers the drive would not find a sector)
