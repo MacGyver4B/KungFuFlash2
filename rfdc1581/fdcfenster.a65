@@ -37,6 +37,9 @@ start   lda #0
         sta $d020
         sta $d021
         jsr prt
+#ifdef ZEIT
+        .byt 147, 5, "FDC1581-ZEIT ", STAMP, 13, 0
+#else
 #ifdef FRAME
         .byt 147, 5, "FDC1581-FRAME ", STAMP, 13, 0
 #else
@@ -44,6 +47,7 @@ start   lda #0
         .byt 147, 5, "FDC1581-FEIN ", STAMP, 13, 0
 #else
         .byt 147, 5, "FDC1581-FENSTER ", STAMP, 13, 0
+#endif
 #endif
 #endif
 
@@ -84,6 +88,9 @@ u3      lda src+1
         cmp #<drvend
         bcc u1
 
+#ifdef ZEIT
+u4      jmp zeit
+#else
 u4      jsr prt
 #ifdef FRAME
         .byt "MEASURING (ABOUT 30 S) ...", 13, 0
@@ -122,7 +129,9 @@ u5      lda #$00                ; results
         ldy #$58
 #endif
         jsr mr
+        jsr ujres               ; drive reset - our code overwrote DOS RAM
         jsr show
+#endif
 fin     jsr prt
         .byt "PRESS A KEY", 0
 k1      jsr GETIN
@@ -409,6 +418,9 @@ ss3     rts
 #ifdef FRAME
 #include "frshow.inc"
 #endif
+#ifdef ZEIT
+#include "zeit.inc"
+#endif
 
 ; print res+x (24 bit ticks) as us (/ 2)
 pus24   lda res+2,x
@@ -462,6 +474,14 @@ listen  lda #0
         jsr LISTEN
         lda #$6f
         jmp SECOND
+
+; UJ - reset the drive (BAM and track cache in its RAM are overwritten by the measurement)
+ujres   jsr listen
+        lda #"U"
+        jsr CIOUT
+        lda #"J"
+        jsr CIOUT
+        jmp UNLSN
 
 ; M-R - A/X = address, Y = count, to res
 mr      sta cmdr+3
@@ -572,6 +592,9 @@ cmdw    .byt "M-W", 0, 0, 32
 cmdr    .byt "M-R", 0, 0, 0
 res     .dsb $90, 0
 drv
+#ifdef ZEIT
+        .bin 0, 0, "zdrv.bin"
+#else
 #ifdef FRAME
         .bin 0, 0, "frdrv.bin"
 #else
@@ -579,6 +602,7 @@ drv
         .bin 0, 0, "fdcdrvf.bin"
 #else
         .bin 0, 0, "fdcdrv.bin"
+#endif
 #endif
 #endif
 drvend

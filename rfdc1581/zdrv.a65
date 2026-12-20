@@ -1,0 +1,287 @@
+; zdrv.a65 - fdc1581-zeit - DRQ times of a whole track, for an exact speed model, drive side (xa)
+; Started once with M-E $0300; measures and sends 4 revolutions itself, then resets the drive
+; (the DOS RAM is overwritten). Only reads.
+; 1. CPU clock - CLK toggled every 20000 cycles (as fdcdrv.a65, for the C64 side)
+; 2. logical track 40 (physical 39, head 1) - sectors 1..10 read one after the other in one
+;    revolution. At every DRQ the low byte of timer A (free running, down) is stored - poll
+;    11 cycles, so each stamp is 0..10 cycles late, uniform. The first byte of each sector
+;    also with the high byte (the time between the sectors).
+; Data per revolution (sent to the C64, 5152 bytes)
+; $0A00-$1DFF  low bytes of the 512 stamps of sectors 1..10
+; $1E00        10 x 2 - first stamp of each sector, high byte (read before the low byte), low
+; $1E14        10 status of each read
+; $1E1E        flags - bit 1 timeout
+
+PB      = $4001
+CIAPA   = $4000
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+ICR     = $400d
+CRA     = $400e
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+
+TS      = $0a00                 ; 10 x 512 stamps
+FIRST   = $1e00
+STAT    = $1e14
+FLG     = $1e1e
+
+bp      = $f0                   ; zero page $F0-$FD saved and restored
+
+ext     = $09dc                 ; +1
+cur     = $09de
+cnt     = $09e0
+ocra    = $09e1
+oddrb   = $09e2
+opa     = $09e3
+otrk    = $09e4
+tlim    = $09e5
+secn    = $09ea
+zs      = $09eb                 ; saved $F0-$FD (14)
+rcmd    = $09fc
+nrep    = $09fd
+tb      = $09fe
+
+        * = $0300
+
+; --- 1. CPU clock (at the page start - the branches must not cross a page)
+start   sei
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldy #8                  ; ~5 ms
+sb      dex
+        bne sb
+        dey
+        bne sb
+        lda #12
+        sta cnt
+tg      lda PB                  ; 4   period = 180 * 111 + 20 = 20000 cycles
+        eor #$08                ; 2   CLK out
+        sta PB                  ; 4
+        ldy #180                ; 2
+tw1     ldx #21                 ; 2
+tw2     dex                     ; 2
+        bne tw2                 ; 3/2
+        dey                     ; 2
+        bne tw1                 ; 3/2
+        dec cnt                 ; 6
+        bne tg                  ; 3
+        lda PB                  ; busy - DATA low
+        ora #$02
+        sta PB
+
+; --- set up
+        ldx #13
+zz      lda $f0,x
+        sta zs,x
+        dex
+        bpl zz
+        lda CRA
+        sta ocra
+        lda DDRB
+        sta oddrb
+        lda CIAPA
+        sta opa
+        lda WDT
+        sta otrk
+        lda #$ff                ; timer A free running from $FFFF
+        sta TALO
+        sta TAHI
+        lda #$11
+        sta CRA
+        lda ICR
+        lda #0
+        sta FLG
+        sta ext
+        sta ext+1
+        lda opa
+        and #$fa                ; motor on, head 1 (PA bit 0 = 0)
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+        lda #39
+        sta WDD
+        lda #$19                ; seek 39
+        jsr wdcmd
+        lda #$8c                ; first read with settle (E)
+        sta rcmd
+
+
+; --- 2. sectors 1..10 in one go - 4 times, each sent to the C64 (3.)
+        lda #4
+        sta nrep
+rp0     lda #<TS
+        sta bp
+        lda #>TS
+        sta bp+1
+        lda #1
+        sta secn
+rs1     lda secn
+        sta WDS
+        lda rcmd
+        sta WDC
+        lda #$80
+        sta rcmd
+        jsr dly
+        ldy #0
+rs2     lda WDC                 ; first byte - with the high byte, data read at once
+        and #$03
+        cmp #$01
+        beq rs2
+        lsr
+        bcc rs9
+        ldx TAHI
+        lda TALO
+        sta (bp),y
+        lda WDD
+        txa                     ; first stamp - high (read first), low
+        pha
+        lda secn
+        asl
+        tax
+        pla
+        sta FIRST-2,x
+        lda (bp),y
+        sta FIRST-1,x
+        iny
+ts1     lda WDC                 ; 11 cycles - DRQ (3) or end (0) leave
+        and #$03
+        cmp #$01
+        beq ts1
+        lsr
+        bcc rs9
+        lda TALO
+        ldx WDD
+        sta (bp),y
+        iny
+        bne ts1
+        inc bp+1
+        jmp ts1
+rs9     lda WDC
+        ldx secn
+        sta STAT-1,x
+        lda bp                  ; next sector - its 512 bytes (a short sector leaves a hole)
+        lda secn
+        asl
+        clc
+        adc #>TS
+        sta bp+1
+        lda #0
+        sta bp
+        inc secn
+        lda secn
+        cmp #11
+        bne rs1
+
+; --- 3. send $0A00-$1E1F (5152 bytes) to the C64 - own protocol, the DOS is not used. The C64
+; requests each bit with CLK low and reads DATA some 25 us later, then releases CLK; the drive
+; puts the bit on DATA (low = 1) while CLK is low. MSB first.
+        lda PB                  ; ready - release DATA (the C64 waits for it)
+        and #$fd
+        sta PB
+        lda #<TS
+        sta bp
+        lda #>TS
+        sta bp+1
+sd1     ldy #0
+        lda (bp),y
+        jsr sendb
+        inc bp
+        bne sd2
+        inc bp+1
+sd2     lda bp+1
+        cmp #$1e
+        bne sd1
+        lda bp
+        cmp #$20
+        bne sd1
+        lda PB                  ; busy again
+        ora #$02
+        sta PB
+        dec nrep
+        beq rp9
+        jmp rp0
+rp9     jmp ($fffc)             ; done - reset the drive (the DOS RAM is overwritten)
+
+; one byte (A) - 8 bits on request
+sendb   sta tb
+        ldx #8
+sb1     lda PB                  ; wait for the request (CLK low)
+        and #$04
+        beq sb1
+        asl tb
+        lda PB
+        and #$fd
+        bcc sb2
+        ora #$02                ; bit 1 - DATA low
+sb2     sta PB
+sb3     lda PB                  ; wait for the release of CLK
+        and #$04
+        bne sb3
+        lda PB
+        and #$fd
+        sta PB
+        dex
+        bne sb1
+        rts
+
+; ---- helpers
+now     lda ICR
+        and #1
+        beq nw1
+        inc ext
+        bne nw1
+        inc ext+1
+nw1     lda TAHI
+        ldx TALO
+        cmp TAHI
+        bne nw1
+        eor #$ff
+        sta cur+1
+        txa
+        eor #$ff
+        sta cur
+        lda cur+1
+        bne nw2
+        lda ICR
+        and #1
+        beq nw2
+        inc ext
+        bne nw2
+        inc ext+1
+nw2     rts
+
+dly     ldx #16
+dl1     dex
+        bne dl1
+        rts
+
+; WD command, wait while busy, ~5 s at most
+wdcmd   sta WDC
+        jsr dly
+        jsr now
+        lda ext
+        sta tlim
+wc1     jsr now
+        lda ext
+        sec
+        sbc tlim
+        cmp #150
+        bcs wc9
+        lda WDC
+        lsr
+        bcs wc1
+        rts
+wc9     lda FLG
+        ora #2
+        sta FLG
+        lda #$d0
+        sta WDC
+        rts
+
+
+drvend

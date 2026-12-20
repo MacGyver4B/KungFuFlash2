@@ -37,6 +37,9 @@ x -DFINE=1 -l fdcfein.lab -o fdc1581-fein.prg fdcfenster.a65
 python3 -I genfr.py > frfr.inc
 x -l frdrv.lab -o frdrv.bin frdrv.a65
 x -DFRAME=1 -l frfenster.lab -o fdc1581-frame.prg fdcfenster.a65
+# fdc1581-zeit.prg - DRQ stamps of 4 revolutions, saved as 1581ZEIT (zeit81.py)
+x -l zdrv.lab -o zdrv.bin zdrv.a65
+x -DZEIT=1 -l zfenster.lab -o fdc1581-zeit.prg fdcfenster.a65
 # C64
 x -l rfdc1581.lab -o rfdc1581.prg rfdc1581.a65
 x -DFORMAT=1 -l rfdc1581-format.lab -o rfdc1581-format.prg rfdc1581.a65
