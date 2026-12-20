@@ -68,6 +68,7 @@ pgp     = $ea                   ; page change of the stream pending
 spause  = $eb                   ; stream paused for the format
 vmode   = $ec                   ; rxside runs with the verify
 fmode   = $ed                   ; format mode (a side was not 1581 formatted)
+hpend   = $ee                   ; page end passed - the half switch steps are still due
 ida     = $af                   ; read address result (6 bytes)
 pokc    = $0111                 ; code (see pokcs), up to $0128
 zs      = $012a                 ; saved zero page $A0-$F5 ($56 bytes, up to $017F)
@@ -322,6 +323,7 @@ wstr    jsr spgp                ; a page change still pending?
         jsr wspg                ; source page of the packet routine
         lda #0
         sta whalf
+        sta hpend
         jsr pokc
         lda #<sidle             ; (bcnt may be anything)
         sta svec
@@ -331,11 +333,17 @@ wstr    jsr spgp                ; a page change still pending?
         lda #$a8                ; write sector (h = 1)
         sta WDC
         jsr dly
-wq0     lda WDC
+wq0     lda #2                  ; DRQ - three checks of 6 cycles, then busy (end, error)
+wqp     bit WDC
+        bne wsrc
+        bit WDC
+        bne wsrc
+        bit WDC
+        bne wsrc
+        lda WDC
         lsr
-        bcc wq7
-        lsr
-        bcc wq0
+        bcs wq0
+        jmp wdone
 wsrc    lda BUF,y               ; one byte
         sta WDD
         iny
@@ -344,14 +352,22 @@ wsrc    lda BUF,y               ; one byte
         bne wq0
         lda #8                  ; a step - one per 8 bytes
         sta bcnt
+        lda hpend
+        bne wqk
         jmp (svec)
-wqh     lda whalf               ; page end - the second half (or done)
-        bne wq9
+wqh     lda whalf               ; page end - the second half (or done); only the source page
+        bne wq9                 ; here, the rest at the next step (wqk) - the next bytes are due
         inc whalf
         inc wsrc+2
-        inc wq4s+2
-        lda svec                ; first the source page of the packet routine (four steps),
-        sta svs                 ; then the step that was due
+        inc hpend
+        lda #8                  ; the next step 8 bytes later
+        sta bcnt
+        jmp wq0
+wq9     jmp wend                ; 512 bytes
+wqk     lsr hpend               ; the half switch - first the source page of the packet routine
+        inc wq4s+2              ; (four steps), then the step that was due
+        lda svec
+        sta svs
         lda svec+1
         sta svs+1
         lda #<shq0
@@ -359,7 +375,6 @@ wqh     lda whalf               ; page end - the second half (or done)
         lda #>shq0
         sta svec+1
         jmp wq0
-wq9     jmp wend                ; 512 bytes
 
 ; steps - each ends with jmp wq0
 spgs    jsr spage               ; next half / sector of the stream
@@ -606,27 +621,40 @@ fsx     lda WDC
         sta st
         rts
 
-; ---- X times byte A to the WD (carry set = command ended)
+; ---- X times byte A to the WD (carry set = command ended). Short loop - the format comes
+; back to the WD's byte time after the slower single bytes (wb) between the runs
 wrun    stx wcnt
-wr1     jsr wb
-        bcs wr2
+        tax
+wr0     lda #2
+wr1     bit WDC
+        bne wr3
+        bit WDC
+        bne wr3
+        lda WDC
+        lsr
+        bcs wr0
+        sec
+        rts
+wr3     stx WDD
         dec wcnt
-        bne wr1
-wr2     rts
-
-; ---- byte A to the WD at the next DRQ; carry set = not busy any more
-wb      pha
-wb1     lda WDC
-        lsr
-        bcc wb9
-        lsr
-        bcc wb1
-        pla
-        sta WDD
+        bne wr0
         clc
         rts
-wb9     pla
+
+; ---- byte A to the WD at the next DRQ; carry set = not busy any more (X changed)
+wb      tax
+wb0     lda #2
+wb1     bit WDC
+        bne wb2
+        bit WDC
+        bne wb2
+        lda WDC
+        lsr
+        bcs wb0
         sec
+        rts
+wb2     stx WDD
+        clc
         rts
 
 ; ---- verify - start the read of vsec; vpoll - continue when the drive is not busy
