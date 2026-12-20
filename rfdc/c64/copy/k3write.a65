@@ -615,11 +615,10 @@ wend
         sta trk
         jsr zstamp
 #endif
-        lda $d011
-        ora #$10
-        sta $d011
-        cli
+        jsr lesbar              ; screen on, and the line links again - the write part
+        cli                     ; used $f0-$f5 (else the screen breaks when it scrolls)
         rts
+        .dsb 5, $ea             ; same length as before - the timed code below keeps its place
 
 ; receive A bytes slowly from the drive to (X/Y) - per bit CLK released = valid
 krxn    sta kn

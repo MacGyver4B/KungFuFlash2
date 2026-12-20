@@ -42,7 +42,7 @@ python3 -I mktab.py > /dev/null         # tables.bin
 python3 -I mkw.py > /dev/null           # sendtab.bin, wtab.inc
 
 # C64 programs (the copier contains the format part, built with -DKOPIE)
-x -DKOPIE=1 -o kfmt.bin format.a65
+x -DKOPIE=1 -DKFORMAT=1 -o kfmt.bin format.a65   # own format pass (no format in the write job)
 x -o rfdc1541.prg copy.a65
 x -DWERKZEUG=1 -o rfdc1541-format.prg format.a65
 x -DDEEPCLEAN=1 -DWERKZEUG=1 -o rfdc1541-deepclean.prg format.a65
