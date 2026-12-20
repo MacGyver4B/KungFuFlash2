@@ -166,6 +166,8 @@ seek    jsr now
         jsr now
         ldx #$37
         jsr diff
+        lda #$09                ; restore - at 2 ms (WD1772) the head may lose steps
+        jsr wdcmd               ; and the track register no longer matches the head
         lda #39                 ; back to 39 (not measured)
         sta WDD
         lda #$19
