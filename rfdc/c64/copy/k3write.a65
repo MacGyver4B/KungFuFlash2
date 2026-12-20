@@ -152,16 +152,6 @@ mw47    lda w3bin+1280,x
         lda #$07                ; all lines released - drive calibrated
         sta PA2
         jsr acron               ; VIA2 port A latch on (copy.a65)
-#ifdef IVFY
-        jsr chk15               ; step rate as for reading - M-W $1C07 = $20 (DOS IRQ ~8.2 ms
-        ldy #0                  ; instead of 15 ms). Without it, writing an image (without
-wst7    lda stepcmd,y           ; reading) or a further copy (the 1541 restarts after writing)
-        jsr CHROUT              ; needs ~53 ms more per track for stepping and job start.
-        iny
-        cpy #7
-        bne wst7
-        jsr CLRCHN
-#endif
         lda #1                  ; enter the job - track 1 (copy.a65 jobstart)
         jsr jobstart
         sei
