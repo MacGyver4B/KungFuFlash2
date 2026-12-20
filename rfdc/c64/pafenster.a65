@@ -1,0 +1,323 @@
+; pafenster.a65 - how long after BYTE READY does the 1541 show the byte on port A (xa)
+;
+; Purpose - compare 1541 (discrete / 325572-01) and 1541-II / 157x (251828-01) - is the
+; GCR byte at $1C01 only stable for a moment (shift register runs on) or held?
+; Drive code padrv.a65 (job $E0, code $0500-$06FF, results $0700). Measured on track 18 (zone 2,
+; 28 cycles per byte) and track 1 (zone 3, 26 cycles). Needs a formatted disk in
+; drive 8, only reads.
+;
+; Table per track - N = cycles waited after BYTE READY (read about 12 + N cycles
+; after it), errors of 64 bytes against the latched reference, the byte read at
+; sample 1 (reference behind REF). 0 errors over all N = byte held.
+; Uses the bus routines directly (LISTEN/TALK, not through the vectors the KFF2
+; redirects), so it always talks to the real drive.
+
+CHROUT  = $ffd2
+GETIN   = $ffe4
+LISTEN  = $ffb1
+SECOND  = $ff93
+CIOUT   = $ffa8
+UNLSN   = $ffae
+TALK    = $ffb4
+TKSA    = $ff96
+ACPTR   = $ffa5
+UNTLK   = $ffab
+ST      = $90
+JIFFY   = $a1                   ; +1 every 256 jiffies (4.3 s)
+src     = $fb
+DRIVE   = 8
+NMAX    = 26
+
+#include "stamp.inc"
+
+        .word $0801
+        * = $0801
+        .word bend
+        .word 10
+        .byt $9e, "2061", 0
+bend    .word 0
+
+start   lda #0
+        sta $d020
+        sta $d021
+        jsr prt
+        .byt 147, 5, "PA-FENSTER ", STAMP, " DRIVE 8", 13
+        .byt "N = WAIT (READ ABOUT N+12 CYCLES AFTER", 13, "BYTE READY), ERRORS OF 64, BYTE READ", 13, 0
+
+        lda #<drv               ; upload the drive code to $0500, 32 bytes per M-W
+        sta src
+        lda #>drv
+        sta src+1
+        lda #$00
+        sta dst
+        lda #$05
+        sta dst+1
+u1      jsr mw32
+        lda ST
+        bne nodev
+        clc
+        lda src
+        adc #32
+        sta src
+        bcc u2
+        inc src+1
+u2      clc
+        lda dst
+        adc #32
+        sta dst
+        bcc u3
+        inc dst+1
+u3      lda src+1               ; until past the end of the code
+        cmp #>drvend
+        bcc u1
+        bne u4
+        lda src
+        cmp #<drvend
+        bcc u1
+u4      lda #18
+        jsr meas
+        lda #1
+        jsr meas
+        jsr prt
+        .byt "PRESS A KEY", 0
+k1      jsr GETIN
+        beq k1
+        jmp ($fffc)
+
+nodev   jsr prt
+        .byt "NO DRIVE 8", 13, 0
+        rts
+
+; --- one track, A = track
+meas    sta trk
+        sta cmdt+6
+        ldx #8                  ; M-W $000A track, sector 0
+        ldy #<cmdt
+        jsr send
+        ldx #7                  ; M-W $0002 $E0
+        ldy #<cmdj
+        jsr send
+        lda #0
+        sta JIFFY
+p1      lda #$02                ; wait for the job (M-R $0002), about 40 s at most
+                                ; (the bus waits while the job runs with the IRQ blocked)
+        ldx #$00
+        ldy #1
+        jsr mr
+        lda res
+        bpl p2
+        lda JIFFY
+        cmp #10
+        bcc p1
+        jsr prt
+        .byt "TRACK ", 0
+        lda trk
+        jsr pdec
+        jsr prt
+        .byt " - DRIVE DOES NOT ANSWER", 13, 0
+        rts
+p2      lda #$00                ; results $0700..$073F
+        ldx #$07
+        ldy #64
+        jsr mr
+        lda #$41                ; reference sample 1
+        ldx #$07
+        ldy #1
+        jsr mr2
+        jsr prt
+        .byt "TRACK ", 0
+        lda trk
+        jsr pdec
+        jsr prt
+        .byt "  REF $", 0
+        lda ref1
+        jsr phex
+        lda res
+        beq p3
+        jsr prt
+        .byt "  NO SYNC/HEADER", 13, 0
+        rts
+p3      lda #13
+        jsr CHROUT
+        ldx #0                  ; 3 columns of 9 rows - N, N+9, N+18
+p4      stx row
+        jsr entry
+        lda row
+        clc
+        adc #9
+        tax
+        jsr entry
+        lda row
+        clc
+        adc #18
+        tax
+        cpx #NMAX+1
+        bcs p5
+        jsr entry
+p5      lda #13
+        jsr CHROUT
+        ldx row
+        inx
+        cpx #9
+        bne p4
+        rts
+
+; one entry "NN EE BB  " - X = N
+entry   stx ex
+        txa
+        jsr pdec2
+        lda #" "
+        jsr CHROUT
+        ldx ex
+        lda res+1,x
+        jsr pdec2
+        lda #" "
+        jsr CHROUT
+        ldx ex
+        lda res+$20,x
+        jsr phex
+        lda #" "
+        jsr CHROUT
+        lda #" "
+        jmp CHROUT
+
+; M-W of 32 bytes from (src) to the drive at (dst)
+mw32    lda dst
+        sta cmdw+3
+        lda dst+1
+        sta cmdw+4
+        jsr listen
+        ldx #0
+mw1     lda cmdw,x
+        jsr CIOUT
+        inx
+        cpx #6
+        bne mw1
+        ldy #0
+mw2     lda (src),y
+        jsr CIOUT
+        iny
+        cpy #32
+        bne mw2
+        jmp UNLSN
+
+; send X bytes of the command at page-of-cmdt + Y
+send    sty sp+1
+        stx sn
+        jsr listen
+        ldx #0
+sp      lda cmdt,x
+        jsr CIOUT
+        inx
+        cpx sn
+        bne sp
+        jmp UNLSN
+
+listen  lda #0
+        sta ST
+        lda #DRIVE
+        jsr LISTEN
+        lda #$6f
+        jmp SECOND
+
+; M-R - A/X = address, Y = count, to res (mr) or ref1 (mr2)
+mr      pha
+        lda #<res
+        sta mr4+1
+        lda #>res
+        sta mr4+2
+        pla
+        jmp mr0
+mr2     pha
+        lda #<ref1
+        sta mr4+1
+        lda #>ref1
+        sta mr4+2
+        pla
+mr0     sta cmdr+3
+        stx cmdr+4
+        sty cmdr+5
+        sty sn
+        jsr listen
+        ldx #0
+mr1     lda cmdr,x
+        jsr CIOUT
+        inx
+        cpx #6
+        bne mr1
+        jsr UNLSN
+        lda #DRIVE
+        jsr TALK
+        lda #$6f
+        jsr TKSA
+        ldx #0
+mr3     jsr ACPTR
+mr4     sta res,x
+        inx
+        cpx sn
+        bne mr3
+        jmp UNTLK
+
+; print the text after the jsr (0-terminated)
+prt     pla
+        sta pp+1
+        pla
+        sta pp+2
+pr1     inc pp+1
+        bne pp
+        inc pp+2
+pp      lda $ffff
+        beq pr2
+        jsr CHROUT
+        jmp pr1
+pr2     lda pp+2
+        pha
+        lda pp+1
+        pha
+        rts
+
+pdec    cmp #10                 ; 0..99, without leading zero
+        bcs pdec2
+        ora #"0"
+        jmp CHROUT
+pdec2   ldx #"0"-1              ; 0..99, two digits
+pd1     inx
+        sec
+        sbc #10
+        bcs pd1
+        adc #10
+        pha
+        txa
+        jsr CHROUT
+        pla
+        ora #"0"
+        jmp CHROUT
+phex    pha
+        lsr
+        lsr
+        lsr
+        lsr
+        jsr ph1
+        pla
+        and #15
+ph1     cmp #10
+        bcc ph2
+        adc #6
+ph2     adc #"0"
+        jmp CHROUT
+
+dst     .word 0
+trk     .byt 0
+row     .byt 0
+ex      .byt 0
+sn      .byt 0
+ref1    .byt 0
+        .dsb (256 - (* & 255)) & 255, 0   ; commands on one page (send uses Y as low byte)
+cmdt    .byt "M-W", $0a, $00, 2, 18, 0
+cmdj    .byt "M-W", $02, $00, 1, $e0
+cmdw    .byt "M-W", 0, 0, 32
+cmdr    .byt "M-R", 0, 0, 0
+res     .dsb 64, 0
+drv
+        .bin 0, 0, "padrv.bin"
+drvend
