@@ -148,6 +148,7 @@ mw47    lda w3bin+1280,x
         sta off
         jsr mwloop
 #endif
+        jsr bump                ; head against the stop (copy.a65)
         sei
         lda #$07                ; all lines released - drive calibrated
         sta PA2

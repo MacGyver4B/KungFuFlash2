@@ -625,6 +625,7 @@ mk2     lda rmap,y
         sta $d020
         lda #0
         sta $d021
+        jsr bump                ; head against the stop (DOS job $C0) - known position
         jsr acron               ; VIA2 port A latch on (see acron)
         lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
         jsr jobstart
@@ -651,8 +652,7 @@ wl      bit PA2                 ; drive ready - DATA low
 
 tl
 #ifdef DIAG
-        lda #$59                ; restart the watchdog (timer B, force load)
-        sta $dd0f
+        jsr dgtz                ; restart the watchdog (TOD back to 0)
 #endif
         lda #0                  ; buffer ends at $8000 + rest
         sta bp
@@ -747,7 +747,7 @@ src     lda $ffff,x
         rts
 
 #ifdef DIAG
-        .dsb 256-13, 0          ; the DIAG hooks above add 13 bytes - from here on the code is
+        .dsb 256-11, 0          ; the DIAG hooks above add 11 bytes - from here on the code is
                                 ; exactly one page later, so the timed loops keep their page layout
 #endif
 #include "k3write.a65"
@@ -808,6 +808,30 @@ pp2     lda #$ff
         jsr mrd                 ; hit
         cmp #2                  ; C = at least 2 headers with track 36
         rts
+; --- Bump - DOS job $C0 on job 2 (head against the stop, then track 1). RFDC does
+; not rely on the head position the DOS remembers - after an unformatted disk or a
+; head that is slightly off, the DOS would step from a wrong position. Waits until
+; the job is done (at most ~4 s, the bump itself takes about 1 s).
+bump    lda #$c0
+        sta jobcmd+6
+        lda #1
+        jsr jobstart
+        lda #$e0
+        sta jobcmd+6
+        cli
+        lda JIFFY
+        sta pjt
+bu1     lda #$02
+        ldx #$00
+        jsr mrd
+        bpl bu9
+        lda JIFFY
+        sec
+        sbc pjt
+        cmp #240
+        bcc bu1
+bu9     rts
+
 ; M-R of one byte - A/X = address lo/hi -> A (N after the value)
 mrd     sta mrcmd+3
         stx mrcmd+4
@@ -939,10 +963,11 @@ msga    .byt 13, 18, "TARGET ABORTED", 146, " - THE DATA IS STILL", 13, "IN THE 
 msgn    .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13, "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
 
 #ifdef DIAG
-; --- diagnostic build - watchdog for reading. CIA 2 timer B counts underflows of timer A,
-; one-shot, with NMI. Restarted at the start of every track, outside the timed receive loop,
-; so it only fires if a track hangs. Shows track, bytes received, PC and the bus lines.
-DGT     = 76                    ; 76 x 65536 cycles, about 5 s on PAL
+; --- diagnostic build - watchdog for reading. CIA 2 TOD alarm at 0.0.5.0 with NMI; the
+; TOD is set back to 0 at the start of every track (outside the timed receive loop), so
+; the alarm only comes if a track hangs (5 s, 6 s with the 60 Hz TOD setting of tstart).
+; The timers of CIA 2 stay untouched - they measure the time (tstart/tprint).
+; Shows track, bytes received, PC and the bus lines.
 dgon    lda #<dnmi
         sta $0318
         lda #>dnmi
@@ -950,25 +975,30 @@ dgon    lda #<dnmi
         lda #$7f
         sta $dd0d
         lda $dd0d
-        lda #$ff
-        sta $dd04
-        sta $dd05
-        lda #DGT
-        sta $dd06
-        lda #0
-        sta $dd07
-        lda #$11                ; timer A - start, continuous, force load
-        sta $dd0e
-        lda #$59                ; timer B - start, one-shot, force load, counts timer A
+        lda $dd0f               ; CRB bit 7 = 1 - TOD registers set the alarm
+        ora #$80
         sta $dd0f
-        lda #$82                ; NMI on timer B
+        lda #0
+        sta $dd0b
+        sta $dd0a
+        sta $dd08
+        lda #5
+        sta $dd09
+        lda $dd0f               ; back to setting the clock
+        and #$7f
+        sta $dd0f
+        jsr dgtz
+        lda #$84                ; NMI on the TOD alarm
         sta $dd0d
+        rts
+dgtz    lda #0                  ; TOD = 0.0.0.0 (writing the hours stops it, the tenths start it)
+        sta $dd0b
+        sta $dd0a
+        sta $dd09
+        sta $dd08
         rts
 dgoff   lda #$7f
         sta $dd0d
-        lda #0
-        sta $dd0f
-        sta $dd0e
         lda $dd0d
         lda #$47                ; Kernal NMI vector back
         sta $0318
