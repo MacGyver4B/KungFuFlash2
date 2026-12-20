@@ -606,7 +606,7 @@ kz5     jsr prt
 kz5
 #endif
 kz5u    jsr prt
-        .byt 147, "FORMATTING THE TARGET (ID ", 0
+        .byt 13, "FORMATTING THE TARGET (ID ", 0
         lda id1
         jsr CHROUT
         lda id2
