@@ -581,17 +581,19 @@ au9     jmp quit
 
 wdrvtab .word wdrv, wdrvend, wdrvn, wdrvnend
 
-; ---- D81 in the REU? Header at 399360 ($061800) - "D" at 2, "3D" at $19. Carry set = no
+; ---- D81 in the REU? Header 40/0 at 399360 ($061800) - link to 40/3 and DOS version "D".
+; The ID and DOS type ($16-$1A) are not checked - groups overwrite them in the directory
+; header (X-OUT - " 2019"), the 1581 DOS does not need them. Carry set = no
 isd81   lda #$18
         ldx #$06
         jsr reuhdr
+        lda sbuf
+        cmp #40
+        bne id9
+        lda sbuf+1
+        cmp #3
+        bne id9
         lda sbuf+2
-        cmp #"D"
-        bne id9
-        lda sbuf+$19
-        cmp #"3"
-        bne id9
-        lda sbuf+$1a
         cmp #"D"
         bne id9
         clc
