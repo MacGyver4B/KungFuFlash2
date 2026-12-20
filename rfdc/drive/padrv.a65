@@ -1,0 +1,178 @@
+; padrv.a65 - 1541 - how long after BYTE READY does port A show the byte (xa)
+;
+; Job $E0 in buffer $0500 (job 2), track from the C64 ($0A), DOS positions the head.
+; Reference - VIA2 latch on (ACR $41), every byte read right after BYTE READY,
+; of a data block every 3rd byte (64 bytes). Then for N = 0..NMAX - latch off
+; (ACR $40), after BYTE READY wait N cycles more, read $1C01 (same block,
+; found by its header), compare with the reference.
+; Read cycle after BYTE READY - bvc exit 0..2, clv 2, jmp 3, slide N+3, lda 4
+; (read in its last cycle) - about 12 + N cycles (+0..2).
+; Slide - NMAX x $C9 then $C5 $EA, entered at offset NMAX-N - takes N+3 cycles for
+; every N (cmp #$C9 pairs, the end is cmp #$C5 + nop or cmp $EA).
+; Every 3rd byte - the two BYTE READYs in between are waited for (V), so a late read
+; never takes the next byte; N up to 26 (zone 3, 26 cycles per byte).
+;
+; Result (M-R from the C64)
+; $0700 status  0 = ok, 1 = no sync / no header found (timeout)
+; $0701+N errors of 64 for N = 0..NMAX
+; $0720+N byte read at sample 1 for N (reference at $0741)
+; $0740  reference (64 bytes), $0780 last measured block, $07C0 header (5)
+; Code $0500-$06FF (buffers 2 and 3).
+
+DSKCNT  = $1c00
+DATA2   = $1c01
+DDRA2   = $1c03
+ACR2    = $1c0b
+PCR2    = $1c0c
+ERRR    = $f969
+NMAX    = 26
+
+stat    = $0700
+cnt     = $0701
+samp    = $0720
+ref     = $0740
+buf     = $0780
+hdr     = $07c0
+tmp     = $07c8
+acrsav  = $07d0
+nn      = $07d1
+tries   = $07d2
+
+        * = $0500
+
+job     sei
+        lda ACR2
+        sta acrsav
+        lda #$ee                ; read mode, BYTE SYNC on
+        sta PCR2
+        lda #0
+        sta DDRA2
+        sta stat
+        lda #$41                ; reference - latch on
+        sta ACR2
+        jsr gethdr              ; first header that comes - remember it
+        ldx #4
+j1      lda tmp,x
+        sta hdr,x
+        dex
+        bpl j1
+        jsr waitsync            ; its data block
+        ldy #0                  ; every byte read, every 3rd stored
+        ldx #0
+r1      bvc r1
+        clv
+        lda DATA2
+        cpx #0
+        bne r2
+        sta ref,y
+        iny
+        ldx #3
+r2      dex
+        cpy #64
+        bne r1
+
+        lda #0                  ; N = 0..NMAX
+        sta nn
+m0      lda #$41                ; find the same header with the latch on
+        sta ACR2
+m1      jsr gethdr
+        ldx #4
+m2      lda tmp,x
+        cmp hdr,x
+        bne m1
+        dex
+        bpl m2
+        lda #NMAX               ; slide entry = slide + NMAX - N
+        sec
+        sbc nn
+        clc
+        adc #<slide
+        sta ml3+1
+        lda #>slide
+        adc #0
+        sta ml3+2
+        lda #$40                ; latch off
+        sta ACR2
+        jsr waitsync            ; data block
+        ldy #0
+ml      bvc ml
+        clv
+ml3     jmp slide
+slide   .dsb NMAX, $c9
+        .byt $c5, $ea
+        lda DATA2
+        sta buf,y
+        iny
+ml4     bvc ml4                 ; byte k+1
+        clv
+ml5     bvc ml5                 ; byte k+2
+        clv
+        cpy #64
+        bne ml
+
+        ldx nn                  ; compare
+        lda buf+1
+        sta samp,x
+        lda #0
+        sta tmp
+        ldy #63
+c1      lda buf,y
+        cmp ref,y
+        beq c2
+        inc tmp
+c2      dey
+        bpl c1
+        lda tmp
+        sta cnt,x
+        inc nn
+        lda nn
+        cmp #NMAX+1
+        beq done
+        jmp m0
+
+tmo     lda #1
+        sta stat
+done    lda acrsav
+        sta ACR2
+        lda #1
+        jmp ERRR
+
+; next sync, then its end; latch armed by one read (timeout about 0.6 s)
+waitsync ldx #0
+        ldy #0
+w1      bit DSKCNT
+        bpl w2
+        dex
+        bne w1
+        dey
+        bne w1
+        pla                     ; out of jsr
+        pla
+        jmp tmo
+w2      bit DSKCNT
+        bpl w2
+        lda DATA2
+        clv
+        rts
+
+; next header block - 5 bytes (latched) to tmp; up to 60 syncs
+gethdr  lda #60
+        sta tries
+g0      dec tries
+        bne g1
+        pla
+        pla
+        jmp tmo
+g1      jsr waitsync
+        ldx #0
+g2      bvc g2
+        clv
+        lda DATA2
+        sta tmp,x
+        inx
+        cpx #5
+        bne g2
+        lda tmp
+        cmp #$52
+        bne g0
+        rts

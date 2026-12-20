@@ -5,7 +5,7 @@
 #   ./build.sh diag     also the diagnostic builds (see README.md, Diagnostic builds):
 #                       rfdc1541-measure.prg, rfdc1541-time.prg, rfdc1541-diag.prg,
 #                       rfdc1541-deepclean-seam.prg,
-#                       dump1541.prg
+#                       dump1541.prg, pafenster.prg
 #
 # Output in $OUT (default /tmp/rfdc-build), never in the source tree. STAMP
 # (default: now, YYMMDD-HHMM) is shown in the title lines of the programs.
@@ -13,7 +13,7 @@ set -e
 R=$(cd "$(dirname "$0")" && pwd)
 O=${OUT:-/tmp/rfdc-build}
 rm -rf "$O"; mkdir -p "$O"; cd "$O"
-cp "$R"/c64/*.inc "$R"/c64/format.a65 "$R"/c64/dump1541.a65 "$R"/c64/copy/* "$R"/drive/w3fmt.inc .
+cp "$R"/c64/*.inc "$R"/c64/format.a65 "$R"/c64/dump1541.a65 "$R"/c64/pafenster.a65 "$R"/c64/copy/* "$R"/drive/w3fmt.inc .
 printf '#define STAMP "%s"\n' "${STAMP:-$(date +%y%m%d-%H%M)}" > stamp.inc
 
 # xa reports errors in its output but may still exit with 0
@@ -62,6 +62,9 @@ if [ "$1" = diag ]; then
     x -DDIAG=1 -o rfdc1541-diag.prg copy.a65
     x -DDEEPCLEAN=1 -DWERKZEUG=1 -DNAHTLOG=1 -o rfdc1541-deepclean-seam.prg format.a65
     x -o dump1541.prg dump1541.a65
+    x -o padrv.bin "$R/drive/padrv.a65"
+    size_max padrv.bin 512
+    x -o pafenster.prg pafenster.a65
 fi
 ls -l "$O"/*.prg
 
