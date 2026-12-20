@@ -301,6 +301,18 @@ sh8     jsr prt
         ldx #$16
         jsr pus24
         jsr prt
+        .byt 13, "SEEK 39-0 RATE 10 US ", 0
+        ldx #$38
+        jsr pus24
+        lda res+$3a             ; under ~300 ms (600000 ticks, high byte 9) = WD1772 (2 ms per
+        cmp #9                  ; step, ~78 ms), over = WD1770 (20 ms, ~780 ms)
+        bcs wd70
+wd72    jsr prt
+        .byt " 1772", 0
+        jmp wdx
+wd70    jsr prt
+        .byt " 1770", 0
+wdx     jsr prt
         .byt 13, "READ CMD-DRQ1 US ", 0
         ldx #$19
         jsr pus24
