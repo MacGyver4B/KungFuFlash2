@@ -1,0 +1,466 @@
+; fdcdrv.a65 - 1581 - timing of the drive CPU and of the WD177x, drive side (xa)
+;
+; Started with M-E $0300 (from the DOS main loop, IRQ blocked here). Results at $0800,
+; fetched by the C64 with M-R after the drive releases DATA.
+; 1. CPU clock - after ATN is released, CLK out (PB bit 3) toggles 12 times, every
+;    20000 drive cycles exactly (counted loop, no timer) - the C64 times the edges.
+; 2.-6. DATA held low (busy), CIA timer A free running at 2 MHz (0.5 us ticks, wraps
+;    counted in ext, see now), head 0
+; 2. index period - 6 revolutions (type I status bit 1)
+; 3. seek - track 0 to 79 and 79 to 39, command $19 as the RFDC1581 code
+; 4. read sector 1 of track 39 - command to first DRQ, first DRQ to the end, gaps between
+;    the DRQs of bytes 2..257 (TALO per byte)
+; 5. read sector 1 again for D = 0, 4 .. 84 - D cycles more between DRQ and reading the
+;    data register, status at the end (bit 2 = lost data)
+; 6. 12 x Read Address after an index pulse - sector number and time since the index
+; Then back - the WD track register as found (DOS), timer A and DDRB as RFDC1581 leaves
+; them, port A as found, DATA released.
+;
+; Results ($0800)
+; +$00 flags  bit 0 no index, bit 1 timeout (WD busy too long)
+; +$01 6 x 3 index periods (ticks, lo/mid/hi)
+; +$13 3 seek 0-79, +$16 3 seek 79-39
+; +$19 3 command to first DRQ, +$1C min gap, +$1D max gap (ticks, 8 bit), +$1E 3 first
+;      DRQ to not busy, +$21 status at the end
+; +$22 22 status per D (D = 0, 4 .. 84)
+; +$40 12 x 2 Read Address - sector, time since the index in units of 2048 ticks (1.024 ms)
+
+PB      = $4001
+CIAPA   = $4000
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+ICR     = $400d
+CRA     = $400e
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+
+RES     = $0800
+TBUF    = $0900
+ext     = $0a00                 ; +1 wraps of timer A
+cur     = $0a02                 ; +1 ticks within the wrap
+t0      = $0a04                 ; +2 start time
+t1      = $0a08                 ; +2
+cnt     = $0a0c
+ocra    = $0a0d
+oddrb   = $0a0e
+opa     = $0a0f
+otrk    = $0a10
+dd      = $0a11
+ix      = $0a12
+prev    = $0a13
+ri      = $0a14
+tlim    = $0a15
+q0      = $0a16
+q1      = $0a17
+tmpx    = $0a18
+idb     = $0a20
+
+DELMAX  = 84
+
+        * = $0300
+
+; --- 1. CPU clock (at the page start - the branches must not cross a page)
+start   sei
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldy #8                  ; ~5 ms
+sb      dex
+        bne sb
+        dey
+        bne sb
+        lda #12
+        sta cnt
+tg      lda PB                  ; 4   period = 180 * 111 + 20 = 20000 cycles
+        eor #$08                ; 2   CLK out
+        sta PB                  ; 4
+        ldy #180                ; 2
+tw1     ldx #21                 ; 2
+tw2     dex                     ; 2
+        bne tw2                 ; 3/2
+        dey                     ; 2
+        bne tw1                 ; 3/2
+        dec cnt                 ; 6
+        bne tg                  ; 3
+        lda PB                  ; busy - DATA low
+        ora #$02
+        sta PB
+
+; --- set up
+        lda CRA
+        sta ocra
+        lda DDRB
+        sta oddrb
+        lda CIAPA
+        sta opa
+        lda WDT
+        sta otrk
+        lda #$ff                ; timer A free running from $FFFF
+        sta TALO
+        sta TAHI
+        lda #$11
+        sta CRA
+        lda ICR
+        lda #0
+        ldx #$7f
+cz      sta RES,x
+        dex
+        bpl cz
+        sta ext
+        sta ext+1
+        lda opa
+        and #$fb                ; motor on
+        ora #$41                ; LED, head 0 (PA bit 0 = 1)
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+
+; --- 2. index period
+        jsr waitix              ; a first edge
+        bcs ixfail
+        jsr now
+        jsr savet0
+        ldx #0
+ip1     stx ix
+        jsr waitix
+        bcs ixfail
+        jsr now
+        ldx ix
+        jsr diff                ; cur - t0 to RES+1,x (3 bytes), t0 = cur
+        ldx ix
+        inx
+        inx
+        inx
+        cpx #18
+        bne ip1
+        beq seek
+ixfail  lda RES
+        ora #1
+        sta RES
+
+; --- 3. seek 0-79, 79-39
+seek    jsr now
+        jsr savet0
+        lda #79
+        sta WDD
+        lda #$19
+        jsr wdcmd
+        jsr now
+        ldx #$12
+        jsr diff
+        lda #39
+        sta WDD
+        lda #$19
+        jsr wdcmd
+        jsr now
+        ldx #$15
+        jsr diff
+
+; --- 4. read sector 1
+        lda #1
+        sta WDS
+        jsr now
+        jsr savet0
+        lda #$88                ; read sector (no spin-up wait)
+        sta WDC
+        jsr dly
+rd1     jsr now                 ; first DRQ - 8 checks per clock update (a byte lasts 64
+        ldx #8                  ; cycles, now alone takes about 60)
+rd1a    lda WDC
+        and #$02
+        bne rd2
+        dex
+        bne rd1a
+        lda WDC
+        lsr
+        bcs rd1
+        bcc rdend               ; not busy without data - error
+rd2     ldx TALO                ; time of the first DRQ - only the timer here, the rest
+        ldy TAHI                ; after the sector (byte 2 comes 64 cycles later)
+        lda WDD
+        stx q0
+        sty q1
+        ldy #0                  ; bytes 2..257 - TALO per byte
+rd3     lda WDC
+        and #$02
+        beq rd3
+        lda TALO
+        sta TBUF,y
+        lda WDD
+        iny
+        bne rd3
+rd4     lda WDC                 ; bytes 258..512
+        lsr
+        bcc rd5
+        and #$01                ; DRQ (bit 1 after lsr = bit 0)
+        beq rd4
+        lda WDD
+        jmp rd4
+rd5     ldx cur+1               ; command to first DRQ - ext + 1 if the timer wrapped between
+        ldy ext                 ; the last now and the first DRQ (its count below cur)
+        sty t1
+        lda q0
+        eor #$ff
+        sta cur
+        lda q1
+        eor #$ff
+        stx tmpx
+        cmp tmpx                ; high byte of cur from the last now
+        bcs rd6
+        inc ext
+rd6     sta cur+1
+        ldx #$18
+        jsr diff                ; t0 = first DRQ
+        lda t1                  ; ext back - now counts the pending wrap itself
+        sta ext
+        jsr now
+        ldx #$1d
+        jsr diff
+rdend   lda WDC
+        sta RES+$21
+        lda #$ff                ; gaps from TBUF (down counter - prev - this)
+        sta RES+$1c
+        lda #0
+        sta RES+$1d
+        ldy #1
+gp1     lda TBUF-1,y
+        sec
+        sbc TBUF,y
+        cmp RES+$1c
+        bcs gp2
+        sta RES+$1c
+gp2     cmp RES+$1d
+        bcc gp3
+        sta RES+$1d
+gp3     iny
+        bne gp1
+
+; --- 5. late reads, D = 0, 4 .. DELMAX
+        lda #0
+        sta dd
+ld0     lda #DELMAX             ; slide entry = slide + DELMAX - D
+        sec
+        sbc dd
+        clc
+        adc #<slide
+        sta ld3+1
+        lda #>slide
+        adc #0
+        sta ld3+2
+        lda #1
+        sta WDS
+        lda #$88
+        sta WDC
+        jsr dly
+        ldy #0
+        ldx #2                  ; 512 bytes
+ld1     lda WDC
+        and #$02
+        bne ld3
+        lda WDC
+        lsr
+        bcs ld1
+        bcc ld5                 ; ended early
+ld3     jmp slide
+slide   .dsb DELMAX, $c9
+        .byt $c5, $ea
+        lda WDD
+        iny
+        bne ld1
+        dex
+        bne ld1
+ld4     lda WDC
+        lsr
+        bcs ld4
+ld5     lda dd
+        lsr
+        lsr
+        tax
+        lda WDC
+        sta RES+$22,x
+        lda dd
+        clc
+        adc #4
+        sta dd
+        cmp #DELMAX+1
+        bcs sec6
+        jmp ld0
+
+; --- 6. sector positions - Read Address after the index
+sec6    lda #$d0                ; force interrupt - type I status (index)
+        sta WDC
+        jsr dly
+        jsr waitix
+        bcs back
+        jsr now
+        jsr savet0
+        lda #0
+        sta ri
+s1      lda #$c0                ; read address
+        sta WDC
+        jsr dly
+        jsr now                 ; the ID comes within one sector (< 32 ms) - tight loop
+        ldy #0
+s2      lda WDC
+        lsr
+        bcc s3
+        and #$01
+        beq s2
+        lda WDD
+        sta idb,y
+        iny
+        bne s2
+s3      jsr now
+        ldx ri                  ; time since the index / 2048
+        lda cur
+        sec
+        sbc t0
+        lda cur+1
+        sbc t0+1
+        sta prev                ; mid
+        lda ext
+        sbc t0+2                ; high - only the low 8 bits of ext are kept
+        asl prev
+        rol
+        asl prev
+        rol
+        asl prev
+        rol
+        asl prev
+        rol
+        asl prev
+        rol
+        sta RES+$41,x
+        lda idb+2
+        sta RES+$40,x
+        inx
+        inx
+        stx ri
+        cpx #24
+        bne s1
+
+; --- back
+back    lda otrk                ; head to the track the DOS expects
+        sta WDD
+        lda #$19
+        jsr wdcmd
+        lda opa
+        sta CIAPA
+        lda ocra
+        and #$ef
+        sta CRA
+        lda #6
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        lda PB                  ; release DATA - done
+        and #$fd
+        sta PB
+        cli
+        rts
+
+; --- helpers
+; now - cur (16 bit, ticks since the last wrap) and ext (wraps); call at least every 32 ms
+now     lda ICR
+        and #1
+        beq nw1
+        inc ext
+        bne nw1
+        inc ext+1
+nw1     lda TAHI
+        ldx TALO
+        cmp TAHI
+        bne nw1
+        eor #$ff
+        sta cur+1
+        txa
+        eor #$ff
+        sta cur
+        lda cur+1               ; just wrapped after the ICR check?
+        bne nw2
+        lda ICR
+        and #1
+        beq nw2
+        inc ext
+        bne nw2
+        inc ext+1
+nw2     rts
+
+savet0  lda cur
+        sta t0
+        lda cur+1
+        sta t0+1
+        lda ext
+        sta t0+2
+        rts
+
+; RES+1+X (3 bytes) = (ext, cur) - t0, then t0 = ext, cur
+diff    lda cur
+        sec
+        sbc t0
+        sta RES+1,x
+        lda cur+1
+        sbc t0+1
+        sta RES+2,x
+        lda ext
+        sbc t0+2
+        sta RES+3,x
+        jmp savet0
+
+; wait for a rising index edge (type I status bit 1), C = 1 after ~1.3 s without one
+waitix  lda #$02                ; as if the index were high - a pulse still running when
+        sta prev                ; called does not count, only the next rise
+        jsr now
+        lda ext
+        sta tlim
+wx1     jsr now
+        lda ext
+        sec
+        sbc tlim
+        cmp #40                 ; 40 wraps of 32.8 ms
+        bcs wx9
+        lda WDC
+        and #$02
+        tax
+        lda prev
+        stx prev
+        bne wx1                 ; was set - wait for the next rise
+        txa
+        beq wx1
+        clc
+        rts
+wx9     sec
+        rts
+
+dly     ldx #16
+dl1     dex
+        bne dl1
+        rts
+
+; WD command, wait while busy (keeps the clock running), ~5 s at most
+wdcmd   sta WDC
+        jsr dly
+        jsr now
+        lda ext
+        sta tlim
+wc1     jsr now
+        lda ext
+        sec
+        sbc tlim
+        cmp #150                ; ~5 s
+        bcs wc9
+        lda WDC
+        lsr
+        bcs wc1
+        rts
+wc9     lda RES
+        ora #2
+        sta RES
+        lda #$d0
+        sta WDC
+        rts

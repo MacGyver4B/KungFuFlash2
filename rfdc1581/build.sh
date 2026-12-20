@@ -27,6 +27,9 @@ python3 -I genp.py 70 pal > /dev/null
 x -DNSIDE=160 -l rfg.lab -o rfg.bin rfg.a65
 # format
 x -l rff.lab -o rff.bin rff.a65
+# measuring tool fdc1581-fenster.prg (timing of the drive CPU and the WD177x)
+x -l fdcdrv.lab -o fdcdrv.bin fdcdrv.a65
+x -l fdcfenster.lab -o fdc1581-fenster.prg fdcfenster.a65
 # C64
 x -l rfdc1581.lab -o rfdc1581.prg rfdc1581.a65
 x -DFORMAT=1 -l rfdc1581-format.lab -o rfdc1581-format.prg rfdc1581.a65
