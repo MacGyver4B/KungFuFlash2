@@ -33,6 +33,10 @@ x -l fdcfenster.lab -o fdc1581-fenster.prg fdcfenster.a65
 # fine version of the late read (D in steps of 1 cycle)
 x -DFINE=1 -l fdcdrvf.lab -o fdcdrvf.bin fdcdrv.a65
 x -DFINE=1 -l fdcfein.lab -o fdc1581-fein.prg fdcfenster.a65
+# fdc1581-frame.prg - which read plan suits the drive (frame variants, speed)
+python3 -I genfr.py > frfr.inc
+x -l frdrv.lab -o frdrv.bin frdrv.a65
+x -DFRAME=1 -l frfenster.lab -o fdc1581-frame.prg fdcfenster.a65
 # C64
 x -l rfdc1581.lab -o rfdc1581.prg rfdc1581.a65
 x -DFORMAT=1 -l rfdc1581-format.lab -o rfdc1581-format.prg rfdc1581.a65

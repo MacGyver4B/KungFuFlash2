@@ -37,10 +37,14 @@ start   lda #0
         sta $d020
         sta $d021
         jsr prt
+#ifdef FRAME
+        .byt 147, 5, "FDC1581-FRAME ", STAMP, 13, 0
+#else
 #ifdef FINE
         .byt 147, 5, "FDC1581-FEIN ", STAMP, 13, 0
 #else
         .byt 147, 5, "FDC1581-FENSTER ", STAMP, 13, 0
+#endif
 #endif
 
 w3s     lda $a1                 ; 3 s after the reset - a 1581 that is addressed while it
@@ -81,7 +85,11 @@ u3      lda src+1
         bcc u1
 
 u4      jsr prt
+#ifdef FRAME
+        .byt "MEASURING (ABOUT 30 S) ...", 13, 0
+#else
         .byt "MEASURING (ABOUT 15 S) ...", 13, 0
+#endif
         jsr listen              ; M-E $0300 - starts with UNLISTEN
         ldx #0
 me1     lda cmde,x
@@ -104,9 +112,15 @@ me1     lda cmde,x
         jsr prt
         .byt "DRIVE DOES NOT FINISH", 13, 0
         jmp fin
+#ifdef FRAME
+u5      lda #$4c                ; results
+        ldx #$09
+        ldy #$90
+#else
 u5      lda #$00                ; results
         ldx #$08
         ldy #$58
+#endif
         jsr mr
         jsr show
 fin     jsr prt
@@ -274,6 +288,9 @@ sh4     inx
         jsr prt
         .byt 13, "  (2 MHZ - PAL 108377, NTSC 112500)", 13, 0
 
+#ifdef FRAME
+sh5     jmp frshow
+#else
 sh5     lda res
         and #1
         beq sh6
@@ -388,6 +405,10 @@ ss2     cpx #2*NREC
         jsr prt
         .byt "WD TIMEOUT", 13, 0
 ss3     rts
+#endif
+#ifdef FRAME
+#include "frshow.inc"
+#endif
 
 ; print res+x (24 bit ticks) as us (/ 2)
 pus24   lda res+2,x
@@ -549,11 +570,15 @@ thi     .dsb 12, 0
 cmde    .byt "M-E", $00, $03
 cmdw    .byt "M-W", 0, 0, 32
 cmdr    .byt "M-R", 0, 0, 0
-res     .dsb $58, 0
+res     .dsb $90, 0
 drv
+#ifdef FRAME
+        .bin 0, 0, "frdrv.bin"
+#else
 #ifdef FINE
         .bin 0, 0, "fdcdrvf.bin"
 #else
         .bin 0, 0, "fdcdrv.bin"
+#endif
 #endif
 drvend

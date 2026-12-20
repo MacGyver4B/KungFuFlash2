@@ -1,0 +1,570 @@
+; frdrv.a65 - fdc1581-frame - which read plan suits this 1581, drive side (xa)
+; Started with M-E $0300; results at $094C ($90 bytes). Only reads - logical track 40 (the
+; directory, physical track 39, head 1).
+; 1. CPU clock - CLK toggled every 20000 cycles (as fdcdrv.a65, for the C64 side)
+; 2. reference - the 10 sectors read with a plain loop (to $0C00-$1FFF), status per sector
+; 3. speed - per sector the timer at every DRQ (poll 11 cycles, so +-6 per stamp); gaps,
+;    the time of 16 bytes (sliding, min and max over all sectors - what one frame has to
+;    stand) and the time of 511 gaps per sector
+; 4. frames - all sectors read with test frames (genfr.py) - L = 16 and 8 bytes per frame,
+;    D = 0..23 (read times of bytes 1..L-1 = plan of RFDC1581 + D - 8 cycles). Per (L, D) the
+;    number of sectors with lost data and the number of bytes that differ from the reference
+;    (a byte read before its DRQ is the old one - seen only where the data changes)
+;
+; Results ($094C)
+; +$00 flags  bit 1 timeout (WD busy too long)
+; +$01 2 bytes that differ from their predecessor (in all 10 sectors - how much the compare sees)
+; +$03 2 min, +$05 2 max time of 16 bytes (17 stamps) in cycles
+; +$07 min gap, +$08 max gap (cycles)
+; +$0A 10 status of the reference reads (sectors 1..10)
+; +$14 10 x 2 time of 511 gaps (sectors 1..10)
+; +$30 24 lost data sectors L = 16 (D = 0..23), +$48 24 differing bytes L = 16 (255 = more)
+; +$60 24 lost data L = 8, +$78 24 differing bytes L = 8
+
+PB      = $4001
+CIAPA   = $4000
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+ICR     = $400d
+CRA     = $400e
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+
+RES     = $094c
+TB      = $0a00                 ; test buffer / time stamps (512)
+REF     = $0c00                 ; 10 x 512
+
+bp      = $f0                   ; zero page $F0-$FD saved and restored
+rp      = $f2
+p1      = $f4
+p2      = $f6
+rq      = $f8
+fcnt    = $fa
+t15     = $fb
+rqp     = $fc
+
+ext     = $09dc                 ; +1
+cur     = $09de
+cnt     = $09e0
+ocra    = $09e1
+oddrb   = $09e2
+opa     = $09e3
+otrk    = $09e4
+tlim    = $09e5
+si      = $09e6                 ; index in the interleave order
+dd      = $09e7                 ; D of the frame scan
+nld     = $09e8
+ner     = $09e9
+secn    = $09ea
+zs      = $09eb                 ; saved $F0-$FD (14)
+gs      = $09f9                 ; sliding sum (2)
+gpv     = $09fb                 ; previous stamp
+rcmd    = $09fc
+tot     = $09fd                 ; 2
+
+        * = $0300
+
+; --- 1. CPU clock (at the page start - the branches must not cross a page)
+start   sei
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldy #8                  ; ~5 ms
+sb      dex
+        bne sb
+        dey
+        bne sb
+        lda #12
+        sta cnt
+tg      lda PB                  ; 4   period = 180 * 111 + 20 = 20000 cycles
+        eor #$08                ; 2   CLK out
+        sta PB                  ; 4
+        ldy #180                ; 2
+tw1     ldx #21                 ; 2
+tw2     dex                     ; 2
+        bne tw2                 ; 3/2
+        dey                     ; 2
+        bne tw1                 ; 3/2
+        dec cnt                 ; 6
+        bne tg                  ; 3
+        lda PB                  ; busy - DATA low
+        ora #$02
+        sta PB
+
+; --- set up
+        ldx #13
+zz      lda $f0,x
+        sta zs,x
+        dex
+        bpl zz
+        lda CRA
+        sta ocra
+        lda DDRB
+        sta oddrb
+        lda CIAPA
+        sta opa
+        lda WDT
+        sta otrk
+        lda #$ff                ; timer A free running from $FFFF
+        sta TALO
+        sta TAHI
+        lda #$11
+        sta CRA
+        lda ICR
+        lda #0
+        ldx #$90
+cz      dex
+        sta RES,x
+        bne cz
+        sta ext
+        sta ext+1
+        lda opa
+        and #$fa                ; motor on, head 1 (PA bit 0 = 0)
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+        lda #39
+        sta WDD
+        lda #$19                ; seek 39
+        jsr wdcmd
+        lda #$8c                ; first read with settle (E)
+        sta rcmd
+
+; --- 2. reference
+        lda #0
+        sta si
+rf1     ldx si
+        lda order,x
+        sta secn
+        jsr refpg               ; bp = REF + (sector-1) * 512
+        lda secn
+        jsr rdpl
+        ldx secn
+        sta RES+$09,x
+        lda #$80
+        sta rcmd
+        inc si
+        lda si
+        cmp #10
+        bne rf1
+        jsr vary
+
+; --- 3. speed
+        lda #$ff
+        sta RES+3
+        sta RES+4
+        sta RES+7
+        lda #1
+        sta secn
+sp1     jsr rdts
+        jsr gaps
+        inc secn
+        lda secn
+        cmp #11
+        bne sp1
+
+; --- 4. frames
+        lda #0
+        sta dd
+fs1     jsr setsl
+        jsr scan16
+        ldx dd
+        lda nld
+        sta RES+$30,x
+        lda ner
+        sta RES+$48,x
+        jsr scan8
+        ldx dd
+        lda nld
+        sta RES+$60,x
+        lda ner
+        sta RES+$78,x
+        inc dd
+        lda dd
+        cmp #DMAX
+        bne fs1
+
+; --- back
+back    lda otrk                ; head to the track the DOS expects
+        sta WDD
+        lda #$19
+        jsr wdcmd
+        ldx #13
+zr      lda zs,x
+        sta $f0,x
+        dex
+        bpl zr
+        lda opa
+        sta CIAPA
+        lda ocra
+        and #$ef
+        sta CRA
+        lda #6
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        lda PB                  ; release DATA - done
+        and #$fd
+        sta PB
+        cli
+        rts
+
+; ---- plain read of sector A to (bp), status in A
+rdpl    sta WDS
+        lda rcmd
+        sta WDC
+        jsr dly
+        ldy #0
+pl1     lda WDC
+        lsr
+        bcc pl9
+        lsr
+        bcc pl1
+        lda WDD
+        sta (bp),y
+        iny
+        bne pl1
+        inc bp+1
+        jmp pl1
+pl9     lda WDC
+        rts
+
+; bp = REF + (sec - 1) * 512
+refpg   lda #0
+        sta bp
+        lda secn
+        asl
+        clc
+        adc #$0a                ; (REF >> 8) - 2
+        sta bp+1
+        rts
+
+; ---- bytes that differ from their predecessor, all reference sectors (RES+1/2)
+vary    lda #<REF
+        sta bp
+        lda #>REF
+        sta bp+1
+        ldy #0
+        lda (bp),y
+        sta gpv
+vr1     lda (bp),y
+        cmp gpv
+        beq vr2
+        sta gpv
+        inc RES+1
+        bne vr2
+        inc RES+2
+vr2     iny
+        bne vr1
+        inc bp+1
+        lda bp+1
+        cmp #$20
+        bne vr1
+        rts
+
+; ---- time stamps of sector sec to TB (TALO low byte at each DRQ)
+rdts    lda secn
+        sta WDS
+        lda #<TB
+        sta bp
+        lda #>TB
+        sta bp+1
+        lda #$80
+        sta WDC
+        jsr dly
+        ldy #0
+ts1     lda WDC                 ; 11 cycles - DRQ (3) or end (0) leave
+        and #$03
+        cmp #$01
+        beq ts1
+        lsr
+        bcc ts9
+        lda TALO
+        ldx WDD
+        sta (bp),y
+        iny
+        bne ts1
+        inc bp+1
+        jmp ts1
+ts9     rts
+
+; ---- gaps of TB in place (down counter - g[i] = t[i-1] - t[i], g[0] = 0), then min/max gap,
+; the sliding sum of 16 gaps (min/max over all sectors) and the total of 511 gaps
+gaps    lda #<(TB+510)          ; p1 = i-1, from i = 511 down to 1
+        sta p1
+        lda #>(TB+510)
+        sta p1+1
+gp1     ldy #1
+        lda (p1),y
+        sta gpv
+        dey
+        lda (p1),y
+        sec
+        sbc gpv
+        iny
+        sta (p1),y
+        lda p1
+        cmp #<TB
+        bne gp2
+        lda p1+1
+        cmp #>TB
+        beq gp3
+gp2     lda p1
+        bne gp2a
+        dec p1+1
+gp2a    dec p1
+        jmp gp1
+gp3     ldy #0
+        tya
+        sta (p1),y
+        sta gs
+        sta gs+1
+        sta tot
+        sta tot+1
+        lda #<(TB+1)            ; p1 = g[i], p2 = g[i-16] (used from i = 17 on)
+        sta p1
+        sta p2
+        lda #>(TB+1)
+        sta p1+1
+        sta p2+1
+        ldx #1                  ; i, stops at 17
+gs1     ldy #0
+        lda (p1),y
+        cmp RES+7
+        bcs gs1a
+        sta RES+7
+gs1a    cmp RES+8
+        bcc gs1b
+        sta RES+8
+gs1b    pha
+        clc
+        adc tot
+        sta tot
+        bcc gs1c
+        inc tot+1
+gs1c    pla
+        clc
+        adc gs
+        sta gs
+        bcc gs1d
+        inc gs+1
+gs1d    cpx #17
+        bcc gs4
+        lda gs
+        sec
+        sbc (p2),y
+        sta gs
+        bcs gs3
+        dec gs+1
+gs3     jsr inc2
+gs4     cpx #16                 ; window of 16 gaps complete - min/max
+        bcc gs6
+        lda gs+1
+        cmp RES+4
+        bcc gs4a
+        bne gs5
+        lda gs
+        cmp RES+3
+        bcs gs5
+gs4a    lda gs
+        sta RES+3
+        lda gs+1
+        sta RES+4
+gs5     lda gs+1
+        cmp RES+6
+        bcc gs6
+        bne gs5a
+        lda gs
+        cmp RES+5
+        bcc gs6
+gs5a    lda gs
+        sta RES+5
+        lda gs+1
+        sta RES+6
+gs6     cpx #17
+        bcs gs7
+        inx
+gs7     jsr inc1
+        lda p1+1
+        cmp #>(TB+512)
+        beq gs8
+        jmp gs1
+gs8
+        lda secn
+        asl
+        tax
+        lda tot
+        sta RES+$12,x
+        lda tot+1
+        sta RES+$13,x
+        rts
+
+inc1    inc p1
+        bne in1
+        inc p1+1
+in1     rts
+inc2    inc p2
+        bne in2
+        inc p2+1
+in2     rts
+
+; ---- slide entries for D (dd)
+setsl   lda #<(sl16+DMAX)
+        sec
+        sbc dd
+        sta sj16+1
+        lda #>(sl16+DMAX)
+        sbc #0
+        sta sj16+2
+        lda #<(sl8+DMAX)
+        sec
+        sbc dd
+        sta sj8+1
+        lda #>(sl8+DMAX)
+        sbc #0
+        sta sj8+2
+        rts
+
+; ---- all sectors with frames of 16 / 8 bytes - nld, ner
+scan16  lda #<rdf16
+        ldx #>rdf16
+        bne scn
+scan8   lda #<rdf8
+        ldx #>rdf8
+scn     sta sjr+1
+        stx sjr+2
+        lda #0
+        sta nld
+        sta ner
+        sta si
+sc1     ldx si
+        lda order,x
+        sta secn
+sjr     jsr $ffff               ; patched - rdf16 / rdf8 (A = sector)
+        and #$04
+        beq sc2
+        inc nld
+sc2     jsr cmpr
+        inc si
+        lda si
+        cmp #10
+        bne sc1
+        rts
+
+; frame read set up - rp = TB, command (the sector is in WDS)
+rdfs    lda #<TB
+        sta rp
+        lda #>TB
+        sta rp+1
+        ldx #1                  ; for lda WDC-1,x in the poll
+        lda #<(TB+512-16)       ; byte 15 of frame 0 - dummy, overwritten later
+        sta rqp
+        lda #>(TB+512-16)
+        sta rqp+1
+        lda #$80
+        sta WDC
+        jmp dly
+
+; end of a frame read - wait until not busy, status in A
+rdfe    lda WDC
+        lsr
+        bcs rdfe
+        lda sjr+1               ; 16 bytes per frame - byte 15 of the last frame
+        cmp #<rdf16
+        bne rde1
+        lda t15
+        ldy #15
+        sta (rq),y
+rde1
+        lda WDC
+        rts
+
+; compare TB with the reference of sec, ner += differences (255 = more)
+cmpr    jsr refpg
+        lda #<TB
+        sta p1
+        lda #>TB
+        sta p1+1
+        ldx #2
+        ldy #0
+cm1     lda (p1),y
+        cmp (bp),y
+        beq cm2
+        inc ner
+        bne cm2
+        dec ner
+cm2     iny
+        bne cm1
+        inc p1+1
+        inc bp+1
+        dex
+        bne cm1
+        rts
+
+order   .byt 1, 3, 5, 7, 9, 2, 4, 6, 8, 10
+
+; ---- helpers
+now     lda ICR
+        and #1
+        beq nw1
+        inc ext
+        bne nw1
+        inc ext+1
+nw1     lda TAHI
+        ldx TALO
+        cmp TAHI
+        bne nw1
+        eor #$ff
+        sta cur+1
+        txa
+        eor #$ff
+        sta cur
+        lda cur+1
+        bne nw2
+        lda ICR
+        and #1
+        beq nw2
+        inc ext
+        bne nw2
+        inc ext+1
+nw2     rts
+
+dly     ldx #16
+dl1     dex
+        bne dl1
+        rts
+
+; WD command, wait while busy, ~5 s at most
+wdcmd   sta WDC
+        jsr dly
+        jsr now
+        lda ext
+        sta tlim
+wc1     jsr now
+        lda ext
+        sec
+        sbc tlim
+        cmp #150
+        bcs wc9
+        lda WDC
+        lsr
+        bcs wc1
+        rts
+wc9     lda RES
+        ora #2
+        sta RES
+        lda #$d0
+        sta WDC
+        rts
+
+#include "frfr.inc"
+drvend
+#if drvend > RES
+#error code overlaps the results
+#endif
