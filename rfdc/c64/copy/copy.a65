@@ -625,7 +625,7 @@ mk2     lda rmap,y
         sta $d020
         lda #0
         sta $d021
-        jsr acroff              ; VIA2 port A without latch (see acroff)
+        jsr acron               ; VIA2 port A latch on (see acron)
         jsr chk15                 ; step rate as TransWarp - M-W $1C07 = $20 (IRQ ~8.2 ms)
         ldy #0
 jt      lda stepcmd,y
@@ -764,14 +764,15 @@ src     lda $ffff,x
 #include "k3img.a65"
 
 stepcmd .byt $4d, $2d, $57, $07, $1c, 1, $20
-acrcmd  .byt $4d, $2d, $57, $0b, $1c, 1, $40
+acrcmd  .byt $4d, $2d, $57, $0b, $1c, 1, $41
 
-; --- VIA2 port A without input latch (ACR $1C0B = $40 instead of $41 of the DOS).
-; With the latch $1C01 holds the first byte after the last read of $1C01; n3drv and
-; w3drv read only every 2nd/3rd byte or after pauses and would get an old byte
-; (real drives, and VICE with exact latch emulation). Without the latch the port is
-; transparent; the DOS reads every byte and sees no difference.
-acroff  jsr chk15
+; --- VIA2 port A input latch on (ACR $1C0B = $41, the DOS setting) - set again before
+; each job in case something else switched it off. With the latch $1C01 holds the
+; first byte after the last read of $1C01; n3drv, w3drv and p36 arm it right after a
+; sync and read every byte they skip (see n3drv). Without the latch the byte is stable
+; only half a bit cell after BYTE READY - too short for the 6502 on a 1541 and the
+; Ultimate (the 1541-II holds it longer, so RFDC up to 2.c7 worked only there).
+acron   jsr chk15
         ldy #0
 ac1     lda acrcmd,y
         jsr CHROUT

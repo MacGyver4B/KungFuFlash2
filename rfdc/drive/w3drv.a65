@@ -132,8 +132,8 @@ jf      jsr rxpar               ; parameter block to PAR
         lda PAR                 ; bit 6 - format only (empty track). Not with BIT/BVC -
         asl                     ; in the drive V is set by the hardware (byte ready, SO pin)
         bpl sl
-fonly   lda PAR+214             ; next track
-        jmp te
+fonly   lda PAR+214             ; next track (1-41, so always plus)
+        bpl te
 #else
 #ifdef PAD11
         jmp sl
@@ -143,8 +143,10 @@ fonly   lda PAR+214             ; next track
 #ifndef MESS
 sl      jsr rxblk
 sl1     jsr findhdr
-        bcs serr
-        jsr wrblk
+        bcc sw
+        inc errs                ; header not found - C stays 1
+        bcs sn
+sw      jsr wrblk
 sn      dec secs
         bne sl
 #ifdef IVFY
@@ -174,8 +176,10 @@ te      sta HDR2T
 ; End - restart the drive like UJ. $90-$A2 are DOS cells, buffer table from $99.
 ; With a return into the DOS the 1541 accepted no further commands.
 tend    jmp ($fffc)
+#ifdef MESS
 serr    inc errs
         jmp sn
+#endif
 
 ; 3 bytes per mark, stored in three stripes
 ; (byte 3k -> SA+k, 3k+1 -> SB+k, 3k+2 -> SC+k), so the index stays below 256.
@@ -285,17 +289,14 @@ rn      cpx #110
 findhdr lda #64
         sta tries
 fh      jsr waitsync
-fh3     bit DSKCNT
-        bpl fh3
-        nop
-        nop
-        clv
+        jsr syend
 fb      bvc fb
         lda DATA2
         clv
         cmp #$52
         bne fn
-fb1     bvc fb1
+fb1     bvc fb1                 ; byte 1 - read it, so the latch holds byte 2
+        lda DATA2
         clv
 fb2     bvc fb2
         lda DATA2
@@ -381,6 +382,15 @@ ws2     bit DSKCNT
         bmi ws2
         rts
 
+; wait for the end of the sync, arm the VIA2 port A latch for the first byte and
+; clear V. The latch (ACR $41, the DOS setting) holds the first byte after the
+; previous read of $1C01 - so read right after the sync and then every byte (see n3drv).
+syend   bit DSKCNT
+        bpl syend
+        lda DATA2
+        clv
+        rts
+
 frst    .byt 1
 
 ; read the next header and report it - byte 2 & $0f, byte 3 & $fc, bytes 5, 6, 7
@@ -412,11 +422,7 @@ rdkey   lda #0
         sta to2
 rk0     jsr synct
         bcs rk9
-rk3     bit DSKCNT
-        bpl rk3
-        nop
-        nop
-        clv
+        jsr syend
 rk4     bvc rk4
         lda DATA2
         clv
@@ -512,7 +518,8 @@ fmode   .byt 0
 ; Verify - header - skip byte 1, keep 2 and 3, find the entry for it -> vex
 ; ($FF = none)
 vhdr
-vc3     bvc vc3
+vc3     bvc vc3                 ; byte 1 - read it, so the latch holds byte 2
+        lda DATA2
         clv
 vc4     bvc vc4
         lda DATA2
@@ -770,9 +777,7 @@ vcx     lda #$ff
 vc1     dec vsy
         beq vc9j
         jsr waitsync
-vc0     bit DSKCNT              ; end of the sync
-        bpl vc0
-        clv
+        jsr syend               ; end of the sync, latch armed
 vc2     bvc vc2
         lda DATA2
         clv
@@ -786,8 +791,8 @@ vc2     bvc vc2
         sta vk
         txa
         clc
-vd0     ldy #81                 ; A = s1. Read DATA2 right after "byte ready" - port A runs
-vd1     bvc vd1                 ; without latch (acroff), the next bit already changes it
+vd0     ldy #81                 ; A = s1. Every byte is read (latch - each read arms it
+vd1     bvc vd1                 ; for the next byte)
         adc DATA2
         tax
         adc vs2
