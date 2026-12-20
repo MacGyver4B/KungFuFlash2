@@ -774,6 +774,7 @@ ac1     lda acrcmd,y
 mapcmd  .byt $4d, $2d, $57, $fb, $05, 5
 jobtrk  .byt $4d, $2d, $57, $0a, $00, 2, 1, 0
 jobcmd  .byt $4d, $2d, $57, $02, $00, 1, $e0
+z22cmd  .byt $4d, $2d, $57, $22, $00, 1, $00
 
 ; --- Start job 2 ($0500), A = track for $0A. First the track, then the job code in
 ; a separate M-W - the job must never start with the track of the previous job
@@ -812,7 +813,15 @@ pp2     lda #$ff
 ; not rely on the head position the DOS remembers - after an unformatted disk or a
 ; head that is slightly off, the DOS would step from a wrong position. Waits until
 ; the job is done (at most ~4 s, the bump itself takes about 1 s).
-bump    lda #$c0
+bump    jsr chk15               ; $22 = 0 first - SpeedDOS steps out only as far as $22 says
+        ldy #0                  ; (CBM DOS always 92 half steps), 0 means the full 44 tracks
+bz1     lda z22cmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne bz1
+        jsr CLRCHN
+        lda #$c0
         sta jobcmd+6
         lda #1
         jsr jobstart
