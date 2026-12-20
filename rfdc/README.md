@@ -67,9 +67,10 @@ where the code depends on them.
   clean erases up to 40.5 and always ends with a bump.
 - **Job start.** Write the track (`$0A`) and the job code (`$02`) in two separate M-W
   commands. With one M-W the job can start with the track of the previous job.
-- **Step rate.** Copying is faster with the DOS IRQ every 8.2 ms (`$1C07 = $20`, as
-  TransWarp) instead of 15 ms; without it each track needs ~53 ms more for stepping
-  and job start. It must be set again after every restart of the 1541.
+- **Step rate.** RFDC leaves the DOS step rate alone. A faster DOS IRQ (`$1C07 = $20`,
+  8.2 ms instead of 15 ms, as TransWarp) saves ~53 ms per track, but RFDC up to 2.c7
+  stepped badly with it on a 1541 with SpeedDOS and failed there; format and deepclean
+  never used it.
 - **VIA1 timer 1.** The DOS uses T1 as one-shot timer (sync search, serial bus on the
   1541-II). Left free running after a measurement, the 1541 accepts no more commands.
 - **Ending a drive module.** Returning into the DOS after the write job left the 1541

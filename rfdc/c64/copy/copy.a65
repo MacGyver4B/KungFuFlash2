@@ -626,14 +626,6 @@ mk2     lda rmap,y
         lda #0
         sta $d021
         jsr acron               ; VIA2 port A latch on (see acron)
-        jsr chk15                 ; step rate as TransWarp - M-W $1C07 = $20 (IRQ ~8.2 ms)
-        ldy #0
-jt      lda stepcmd,y
-        jsr CHROUT
-        iny
-        cpy #7
-        bne jt
-        jsr CLRCHN
         lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
         jsr jobstart
         sei
@@ -763,7 +755,6 @@ src     lda $ffff,x
 #include "k3bam.a65"
 #include "k3img.a65"
 
-stepcmd .byt $4d, $2d, $57, $07, $1c, 1, $20
 acrcmd  .byt $4d, $2d, $57, $0b, $1c, 1, $41
 
 ; --- VIA2 port A input latch on (ACR $1C0B = $41, the DOS setting) - set again before
