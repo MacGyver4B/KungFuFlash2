@@ -40,6 +40,8 @@
         jmp kload               ; $8215 key I - load an image from SD (C = 1 cancelled)
         jmp kkff                ; $8218 A = KFF2 device (0 = none)
         jmp kfdev               ; $821B A = device of the 1541 (write job from the KFF2 menu)
+klast   .byt 35             ; $821E last track of the own format pass (the copier sets it -
+                                ; 40 for a 40-track image)
 
 kgeraete jsr gstart
         jsr geraete
@@ -773,7 +775,11 @@ ms6
         lda #40                 ; deep clean - 1..40 in one pass
 #endif
 #else
+#ifdef KOPIE
+        lda klast               ; up to the last track of the image (35 or 40)
+#else
         lda #35
+#endif
 #endif
         sta pbuf+1
         jsr fstart
