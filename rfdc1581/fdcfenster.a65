@@ -37,7 +37,11 @@ start   lda #0
         sta $d020
         sta $d021
         jsr prt
+#ifdef FINE
+        .byt 147, 5, "FDC1581-FEIN ", STAMP, 13, 0
+#else
         .byt 147, 5, "FDC1581-FENSTER ", STAMP, 13, 0
+#endif
 
 w3s     lda $a1                 ; 3 s after the reset - a 1581 that is addressed while it
         bne w3d                 ; still starts up misses ATN and blocks the bus
@@ -333,7 +337,11 @@ wdx     jsr prt
         lda res+$21
         jsr phex
         jsr prt
+#ifdef FINE
+        .byt 13, "LATE READ D=16..37 CYCLES (4=LOST)", 13, " ", 0
+#else
         .byt 13, "LATE READ D=0,4..84 STATUS (4=LOST)", 13, " ", 0
+#endif
         ldx #0
 sl1     stx ex
         lda res+$22,x
@@ -543,5 +551,9 @@ cmdw    .byt "M-W", 0, 0, 32
 cmdr    .byt "M-R", 0, 0, 0
 res     .dsb $58, 0
 drv
+#ifdef FINE
+        .bin 0, 0, "fdcdrvf.bin"
+#else
         .bin 0, 0, "fdcdrv.bin"
+#endif
 drvend

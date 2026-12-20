@@ -13,6 +13,10 @@
 ;    the DRQs of bytes 2..257 (TALO per byte)
 ; 5. read sector 1 again for D = 0, 4 .. 84 - D cycles more between DRQ and reading the
 ;    data register, status at the end (bit 2 = lost data)
+;    FINE build (fdc1581-fein.prg) - D = DFINE .. DFINE+21 in steps of 1 cycle and a shorter
+;    poll loop. DRQ set to the read cycle of WDD = D+20 .. D+31 cycles (poll loop 11 cycles;
+;    plain build D+16 .. D+33, poll 17). The 512 bytes come with gaps of 31..35.5 us, so their
+;    phases cover the poll loop - lost data at D gives limit <= D+31, none at D-1 limit > D+30.
 ; 6. 12 x Read Address after an index pulse - sector number and time since the index
 ; Then back - the WD track register as found (DOS), timer A and DDRB as RFDC1581 leaves
 ; them, port A as found, DATA released.
@@ -61,6 +65,9 @@ tmpx    = $0a18
 idb     = $0a20
 
 DELMAX  = 84
+#ifndef DFINE
+#define DFINE 16
+#endif
 
         * = $0300
 
@@ -253,7 +260,11 @@ gp3     iny
         bne gp1
 
 ; --- 5. late reads, D = 0, 4 .. DELMAX
+#ifdef FINE
+        lda #DFINE
+#else
         lda #0
+#endif
         sta dd
 ld0     lda #DELMAX             ; slide entry = slide + DELMAX - D
         sec
@@ -271,6 +282,14 @@ ld0     lda #DELMAX             ; slide entry = slide + DELMAX - D
         jsr dly
         ldy #0
         ldx #2                  ; 512 bytes
+#ifdef FINE
+ld1     lda WDC                 ; 11-cycle loop - DRQ+busy (3) or ended (0) leave it
+        and #$03
+        cmp #$01
+        beq ld1
+        lsr                     ; C = busy
+        bcc ld5                 ; ended early
+#else
 ld1     lda WDC
         and #$02
         bne ld3
@@ -278,6 +297,7 @@ ld1     lda WDC
         lsr
         bcs ld1
         bcc ld5                 ; ended early
+#endif
 ld3     jmp slide
 slide   .dsb DELMAX, $c9
         .byt $c5, $ea
@@ -290,16 +310,27 @@ ld4     lda WDC
         lsr
         bcs ld4
 ld5     lda dd
+#ifdef FINE
+        sec
+        sbc #DFINE
+#else
         lsr
         lsr
+#endif
         tax
         lda WDC
         sta RES+$22,x
         lda dd
         clc
+#ifdef FINE
+        adc #1
+        sta dd
+        cmp #DFINE+22
+#else
         adc #4
         sta dd
         cmp #DELMAX+1
+#endif
         bcs sec6
         jmp ld0
 
