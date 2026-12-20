@@ -168,27 +168,34 @@ rsec    ldx i
 pw0     lda #32
         sta fcnt
         lda slow                ; fallback mode - plain read loop, sending only between sectors
-        beq pw
+        beq pw1
         jmp slrd
+pw1     lda #>(fret-1)          ; frm returns to fret with its rts - entered by a branch, not
+        pha                     ; by jsr - the frame starts 5..13 cycles after the DRQ instead
+        lda #<(fret-1)          ; of 11..19 (and/bne/jsr), so every byte is read within the
+        pha                     ; WD1772 DRQ service time (23.5 us MFM) - see genf3.py
 pw      lda WDC                 ; DRQ? (four tight checks, then busy)
         and #$02
-        bne go
+        bne frm
         lda WDC
         and #$02
-        bne go
+        bne frm
         lda WDC
         and #$02
-        bne go
+        bne frm
         lda WDC
         and #$02
-        bne go
+        bne frm
         lda WDC
         lsr
         bcs pw
-        jmp serr                ; not busy any more - error
-go      jsr frm
-        dec fcnt
-        bne pw
+        pla                     ; not busy any more - error (drop the return address)
+        pla
+        jmp serr
+#include "frm.inc"
+fret    dec fcnt
+        beq wb
+        jmp pw1
 wb      lda WDC                 ; CRC bytes
         lsr
         bcs wb
@@ -454,8 +461,6 @@ wc1     lda WDC
         lsr
         bcs wc1
         rts
-
-#include "frm.inc"
 
 needl   .byt 0, 0, 0, 0, 0, 0, 0, 0, 64, 128
 needh   .byt 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
