@@ -94,8 +94,6 @@ mcnt    = $e1                   ; sectors with data of the track received
 ma      = $e2                   ; ... slots given so far
 mul     = $e3                   ; units mapped ahead of rxp (16 bit)
 muh     = $e4
-drl     = $e5                   ; data units of the track still to come (16 bit)
-drh     = $e6
 tp      = $e7                   ; last page of the last slot given
 fqr     = $e8                   ; free slot queue - read / write index
 fqw     = $e9
@@ -186,8 +184,9 @@ vr5     ldx trn
         inx
         stx trn
         cpx #NSIDE
-        beq fin
-        lda head                ; next track - head 1 -> head 0 -> next logical track
+        bne vr6
+        jmp fin
+vr6     lda head                ; next track - head 1 -> head 0 -> next logical track
         beq nt1
         lda #0
         sta head
@@ -196,29 +195,6 @@ nt1     lda #1
         sta head
         inc trk
         jmp nside
-
-fin     lda CIAPA
-        and #$bf                ; LED off
-        sta CIAPA
-        lda #$00                ; FSDIR = input, lines released
-        sta PB
-        lda ocra
-        and #$ef
-        sta CRA
-        lda #6                  ; DOS value of timer A
-        sta TALO
-        lda #0
-        sta TAHI
-        lda oddrb
-        sta DDRB
-        lda ICR
-        ldx #$55                ; zero page $A0-$F5 back
-fz      lda zs,x
-        sta $a0,x
-        dex
-        bpl fz
-        cli
-        rts
 
 ; ---- the map of the received track becomes the one to write
 newmap  ldx #9
@@ -244,95 +220,86 @@ rx1
         jmp sbst                ; (ends with rts at sexit)
 rxn     rts
 
-; ---- book - units taken since the last book (gr - gl), segment state, slots, new gl
+; ---- book - units taken since the last book (gr - gl), segment state (rst - 0 header, 1 data,
+; 2 final unit), slots, new gl
 book    lda gr
         sec
         sbc gl
-        sta tmp                 ; units taken
-        ldx rst
-        bne bk1
-        lda tmp                 ; header expected
-        beq bk8
+        tax                     ; X = units taken
+        ldy rst
+        beq bkh
+        dey
+        beq bkd
+        txa                     ; final unit
+        beq bkg
+        jsr final
+        jmp bkg
+bkh     txa                     ; header
+        beq bkg
         jsr header
-        jmp bk8
-bk1     dex
-        bne bk5
-        lda mul                 ; data - mapped and remaining less the units taken
+        jmp bka
+bkd     stx tmp                 ; data - fewer mapped ahead
+        lda mul
         sec
         sbc tmp
         sta mul
-        bcs bk2
+        bcs bka
         dec muh
-bk2     lda drl
-        sec
-        sbc tmp
-        sta drl
-        bcs bk3
-        dec drh
-bk3     ora drh             ; data complete - the final unit next (rxp is there - the carry
-        bne bk8                 ; of the last slot goes to FINU)
-        lda #2
-        sta rst
-        bne bk8
-bk5     dex
-        bne bk8
-        lda tmp                 ; final unit
-        beq bk8
-        jsr final
-bk8     lda rst                 ; slots for the data of the track received
-        cmp #1
-        bne bk10
-        lda ma
+bka     lda ma                  ; slots for the sectors still without one
         cmp mcnt
-        bcs bk10
+        bcs bkc
         lda fqr
         cmp fqw
-        beq bk10
+        beq bkg
         jsr alloc
-        jmp bk8
-bk10
-        lda #0                  ; new gl
-        ldx rst
-        beq bk11                ; header - one unit, if a track is still to come
+        jmp bka
+bkc     lda mul                 ; all slots given, all units in - the final unit next (rxp is
+        ora muh                 ; there already if the last slot carried to FINU)
+        bne bkg
+        lda #<FINU
+        sta rxp
+        lda #>FINU
+        sta rxp+1
+        lda #2
+        sta rst
+bkg     ldx rst                 ; new gl
+        beq bgh
         dex
-        beq bk12
-        dex
-        bne bk13                ; (3 - nothing)
+        beq bgd
         lda #1                  ; final unit
-        bne bk13
-bk11    lda rc                  ; (not more than one track ahead of the one written - its map
-        cmp #NSIDE              ; must wait for newmap)
-        bcs bk13
-        ldx trn
-        inx
-        cpx rc
-        lda #0
-        bcc bk13
-        lda #1
-        bne bk13
-bk12    lda muh                 ; data - as far as mapped, at most 63
-        bne bk14
+        bne bgs
+bgh     lda rc                  ; header - one unit if a track is still to come, not more than
+        cmp #NSIDE              ; one track ahead of the one written (its map must wait for
+        bcs bg0                 ; newmap)
+        sbc trn                 ; (C clear - rc - trn - 1 - $FF or 0 - grant, 1 - no)
+        bcc bg1
+        bne bg0
+bg1     lda #1
+        bne bgs
+bgd     lda muh                 ; data - as far as mapped, at most 63
+        bne bg63
         lda mul
         cmp #64
-        bcc bk13
-bk14    lda #63
-bk13    sta gl
+        bcc bgs
+bg63    lda #63
+        bne bgs
+bg0     lda #0
+bgs     sta gl
         sta gr
         rts
 
 ; ---- header at HDRU - the map of the next track (checked with the whole track at the final unit)
-header  lda #0
-        sta nerr
-        sta mcnt
-        sta ma
-        sta mul
-        sta muh
+header  ldx #0
+        stx nerr
+        stx mcnt
+        stx ma
+        stx mul
+        stx muh
         lda HDRU+1
         sta tmp
         lda HDRU+2
         and #3
-        sta tmph
-        ldx #0                  ; sector x+1 - nmap $FF (empty) or $FE (data)
+        sta tmph                ; sector x+1 - nmap $FF (empty) or $FE (data)
 hd2     lsr tmph
         ror tmp
         bcc hd3
@@ -344,22 +311,7 @@ hd4     sta nmap,x
         inx
         cpx #10
         bne hd2
-        lda mcnt                ; data units - 128 per sector
-        lsr
-        sta drh
-        lda #0
-        ror
-        sta drl
-        ora drh
-        bne hd5
-        lda #<FINU              ; no data - the final unit next
-        sta rxp
-        lda #>FINU
-        sta rxp+1
-        lda #2
-        sta rst
-        rts
-hd5     lda #1
+        lda #1                  ; data next (none - book goes on to the final unit)
         sta rst
         rts
 
@@ -387,7 +339,10 @@ fi2
         sta sum                 ; (a check error does not carry over)
         rts
 
-; ---- a slot for the next sector with data of the track received
+; ---- a slot for the next sector with data of the track received - the first sector marked $FE
+; gets the next free slot; rxp goes there at once if nothing is mapped ahead, else the page
+; change of the slot before leads there. The carry of the new slot goes to FINU (page $0B -
+; harmless) until a next slot is given.
 alloc   ldx fqr
         lda fq,x
         pha
@@ -395,7 +350,7 @@ alloc   ldx fqr
         txa
         and #15
         sta fqr
-        ldy #$ff                ; the first sector with data and no slot yet
+        ldy #$ff
 al0     iny
         ldx nmap,y
         inx
@@ -403,27 +358,24 @@ al0     iny
         bne al0
         pla
         sta nmap,y
-        asl                     ; first page of the slot
+        asl                     ; first page of the slot (C clear - slot < 128)
         adc #>BUF
-        sta tmp
-        lda mul                 ; nothing mapped ahead - rxp there at once; else the page
-        ora muh                 ; change from the slot before
+        tay
+        lda mul
+        ora muh
         bne al1
-        lda #0
-        sta rxp
-        lda tmp
-        sta rxp+1
-        jmp al2
+        sta rxp                 ; (A = 0)
+        sty rxp+1
+        beq al2
 al1     lda tp
         asl
         tax
-        lda tmp
+        tya
         sta pmh+1,x
-al2     ldx tmp
-        inx
-        stx tp
-        txa                     ; the carry of this slot to FINU (page $0B - harmless) until
-        asl                     ; a next slot is given (the last one - the final unit)
+al2     iny                     ; second page of the slot
+        sty tp
+        tya
+        asl
         tax
         lda #>FINU
         sta pmh+1,x
@@ -529,6 +481,7 @@ wsx     lda WDC                 ; until the end of the command
         jsr freesl
 wsy     rts
 
+        .dsb ((((* & $ff) + $3f) >> 8) * (256 - (* & $ff))), $ea  ; (pwc - no taken branch across a page)
 pwc     lda WDC
         and #$02
         bne fwr0
@@ -563,6 +516,30 @@ fend    jmp fend0
 #include "fst.inc"
 sexit   rts
 #include "fdl.inc"
+
+; ---- back to the DOS
+fin     lda CIAPA
+        and #$bf                ; LED off
+        sta CIAPA
+        lda #$00                ; FSDIR = input, lines released
+        sta PB
+        lda ocra
+        and #$ef
+        sta CRA
+        lda #6                  ; DOS value of timer A
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        ldx #$55                ; zero page $A0-$F5 back
+fz      lda zs,x
+        sta $a0,x
+        dex
+        bpl fz
+        cli
+        rts
 
 ; ---- read address (with settle after a seek) - C clear and A = the sector after the ID passing if
 ; it is a 1581 ID (track, side - head 1 = 0, sector 1-10, size 2), else C set
@@ -865,6 +842,9 @@ g3      txa
         lda #FS
         sta pbv
         jmp go
+
+        .dsb OKT - *, 0         ; error here = init has grown into OKT
+        .dsb BUF - *, 0
 ; ---- kcal - started by M-E $0303 before the run - the level of the lines with all of them
 ; released, folded like the samples of a byte (K). The C64 sends with tables that are XORed
 ; with K, so the drive needs no correction. Back to the DOS like fin
