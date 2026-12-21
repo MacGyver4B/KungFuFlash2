@@ -61,6 +61,7 @@ first   = $a7
 vsec    = $a8
 vact    = $a9
 racmd   = $aa
+wscmd   = $ab                   ; write sector command - $A8, from track 44 on $AA (no precomp)
 ida     = $ac                   ; read address result (6 bytes, up to $B1)
 nexterr = $b2                   ; check error of the next track (from book)
 fmode   = $b3                   ; format mode (a track was not 1581 formatted)
@@ -131,7 +132,14 @@ nside   jsr newmap              ; the track received becomes the one to write
         lda #$fc                ; write track with settle (E)
         bne ns2
 ns1     lda #$f8                ; write track
-ns2     sta racmd
+ns2     ldx #$a8                ; write precompensation as the DOS - on up to track 43, from 44 on
+        ldy trk                 ; off (bit 1 = 1) in write track and write sector
+        cpy #44
+        bcc ns3
+        ora #2
+        ldx #$aa
+ns3     sta racmd
+        stx wscmd
         lda CIAPA               ; head - PA bit 0 = 0 - head 1
         and #$fe
         ldx head
@@ -433,7 +441,7 @@ ws2     sta wadd+1
         jsr book
         lda #46
         sta fcnt
-        lda #$a8                ; write sector (h = 1)
+        lda wscmd               ; write sector (h = 1, precomp as the DOS)
         sta WDC
         jsr dly
         ldy #0
@@ -542,8 +550,8 @@ fz      lda zs,x
 
 ; ---- read address (with settle after a seek) - C clear and A = the sector after the ID passing if
 ; it is a 1581 ID (track, side - head 1 = 0, sector 1-10, size 2), else C set
-rdid    lda racmd               ; write track $F8/$FC -> read address $C8/$CC
-        and #$cf
+rdid    lda racmd               ; write track $F8/$FC (/$FA/$FE) -> read address $C8/$CC
+        and #$cd
         sta WDC
         jsr dly
         ldx #0
