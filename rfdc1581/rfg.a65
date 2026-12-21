@@ -1,14 +1,15 @@
 ; rfg.a65 - RFDC1581 write, short marks, one packet routine (xa) - 1581 drive code, started with M-E $0300.
 ; Writes NSIDE track sides (from logical track 1, head 1 first) from the bus to the disk -
-;   receive side 0; then per side - write it (no bus), verify it while the next side comes.
-; Bus - C64 -> 1581 in packets of 8 bytes. The 1581 starts each packet itself - force load of
+;   receive side 0; then per side - write it (units of the next side between the WD bytes),
+;   verify it while the rest of the next side comes.
+; Bus - C64 -> 1581 in units of 4 bytes. The 1581 starts each unit itself - force load of
 ;   timer A, SDR = $FF (fast serial output, CNT -> SRQ -> FLAG of the C64 - a burst of 8
-;   falling edges); the C64 sends 32 bit pairs on CLK and DATA, one every 12 cycles, the 1581
+;   falling edges); the C64 sends 16 bit pairs on CLK and DATA, one every 12 cycles, the 1581
 ;   samples at fixed times after its SDR write (pkt.inc from genpk.py). Between the packets any
 ;   code may run (verify, page end). A lead-in burst before the first packet of a side - the
 ;   first burst after a long pause lies differently (VICE, 8520?).
-;   Per side 5120 bytes, then a final packet - rol-XOR of the C64, $A5, $5A, 0... The 1581 folds
-;   every byte into px = rol(px xor byte) (depends on the order).
+;   Per side 5120 bytes, then a final unit - $5A, xor of the C64, 0, $A5. The 1581 folds every
+;   byte into px = px xor byte (the C64 sends the same).
 ; Disk - own code, WD1772 at $6000; write sector per sector starting at the sector that passes
 ;   (read address), verify with read sector (CRC/RNF only, data not read). Unformatted - read
 ;   address finds nothing - the side is formatted with write track while writing.
@@ -22,7 +23,7 @@ WDS     = $6002
 WDD     = $6003
 BUF     = $0c00
 RES     = $0b00
-SUMB    = $0bf0                 ; final packet from the C64 (8 bytes, no page end)
+SUMB    = $0bf0                 ; final unit from the C64 (4 bytes, no page end)
 DDRB    = $4003
 TALO    = $4004
 TAHI    = $4005
@@ -61,7 +62,7 @@ sdone   = $e1
 spg     = $e2                   ; target page of the stream (computed, then patched in 2 steps)
 bcnt    = $e3
 svec    = $e4                   ; step of the write loop (2 bytes)
-pxs     = $e6                   ; rol-XOR of the stream before the final packet
+pxs     = $e6                   ; xor of the stream before the final unit
 pok     = $e7                   ; packets allowed in this sector
 svs     = $e8                   ; step saved during the half switch (2 bytes)
 pgp     = $ea                   ; page change of the stream pending
@@ -377,9 +378,16 @@ wqk     lsr hpend               ; the half switch - first the source page of the
         jmp wq0
 
 ; steps - each ends with jmp wq0
-spgs    jsr spage               ; next half / sector of the stream
-        lsr pgp
-        lda #<scomp
+spgs    lsr pgp                 ; next half / sector of the stream (spage, in two short steps)
+        lda shalf
+        eor #1
+        sta shalf
+        bne spg1
+        lda #<spg2
+        ldx #>spg2
+        jmp snx
+spg2    inc ssec
+spg1    lda #<scomp
         ldx #>scomp
         jmp snx
 scomp   ldx ssec                ; target page of the stream - compute
@@ -393,8 +401,11 @@ scomp   ldx ssec                ; target page of the stream - compute
 sc2     lda #<spok
         ldx #>spok
         jmp snx
-scf     jsr sfin                ; the stream is done - then the final packet
-        bcs sc2                 ; (C still set)
+scf     lda #<sfst              ; the stream is done - then the final unit (a step of its own)
+        ldx #>sfst
+        jmp snx
+sfst    jsr sfin
+        jmp sc2
 spok    ldx ssec                ; packets still allowed (ssec moved on)?
         cpx wj
         bcc spo1
@@ -423,7 +434,10 @@ sidle   lda pok                 ; packets allowed and the C64 ready (CLK low)? T
         lda PB
         and #$04
         beq wqj
-        lda #$51
+        lda #<sbur              ; the burst in a step of its own - each step must stay short
+        ldx #>sbur              ; (the next WD byte waits; long steps gave Lost Data with drift)
+        jmp snx
+sbur    lda #$51
         sta CRA
         lda #$ff
         sta SDR
@@ -454,13 +468,9 @@ wq4b    lda WDC
         jsr pkt
         lda last                ; stream done (final packet) - no more packets
         bne wq6
-        lda px                  ; px one more rol per packet (as the C64)
-        asl
-        adc #0
-        sta px
-        lda bi                  ; next 8 bytes
+        lda bi                  ; next unit
         clc
-        adc #8
+        adc #PKB
         sta bi
         beq wq5
         lda #2                  ; decide again after one byte to catch up
@@ -500,7 +510,7 @@ nm1     lda nmap,x
         bpl nm1
         rts
 
-; ---- stream - start, next 8 bytes, target page
+; ---- stream - start, next unit, target page
 sstart  lda #0
         sta sdone
         sta ssec
@@ -509,13 +519,9 @@ sstart  lda #0
         sta px
         sta last
         rts
-snext   lda px                  ; after a packet - px one more rol (as the C64), next 8 bytes
-        asl
-        adc #0
-        sta px
-        lda bi
+snext   lda bi                  ; after a packet - the next unit
         clc
-        adc #8
+        adc #PKB
         sta bi
         bne sn9
         jsr spage
@@ -536,7 +542,7 @@ starget lda last                ; stream done - nothing
         lda ssec
         cmp #10
         bne sn2
-sfin    lda px                  ; the stream is done - its rol-XOR, then the final packet
+sfin    lda px                  ; the stream is done - its xor, then the final unit
         sta pxs
         lda #<SUMB
         sta bi
@@ -691,7 +697,7 @@ vp3     lda #0
         sta vact
 vp9     rts
 
-; ---- receive a side (5120 bytes into BUF, then the final packet into SUMB) - packets of 8 bytes
+; ---- receive a side (5120 bytes into BUF, then the final unit into SUMB) - units of 4 bytes
 ; (jsr pkt); the verify is polled between the packets. The packet routine's WD writes go to the
 ; data register here as well - the verify (read sector $88) does not read data, so they do not
 ; matter (status mask $18). Unchecked on a real WD1772.
@@ -745,20 +751,16 @@ rx2     jsr vpoll
         rts
 rx9     lda #FS+$02             ; hold - DATA low
         sta PB
-        lda SUMB                ; check - $5A, rol-XOR of the stream (as px before the final
-        cmp #$5a                ; packet), 0 x 5, $A5 (early sampling sets bit 7 of byte 0)
+        lda SUMB                ; check - $5A, xor of the stream (as px before the final unit),
+        cmp #$5a                ; 0, $A5 (early sampling sets bit 7 of byte 0)
         bne rs1
         lda SUMB+1
         cmp pxs
         bne rs1
-        lda SUMB+7
+        lda SUMB+3
         cmp #$a5
         bne rs1
         lda SUMB+2
-        ora SUMB+3
-        ora SUMB+4
-        ora SUMB+5
-        ora SUMB+6
         beq rs2
 rs1     lda #$01                ; check error - bit 0 of the result of this side
         sta nexterr
@@ -768,16 +770,12 @@ rs2     lda #0
         rts
 
 ; ---- page A for the 8 stores of the packet routine
-stpg    jsr stpgb                ; all 8, then falls into stpga
+stpg    jsr stpgb                ; all 4, then falls into stpga
 stpga   sta st0+2
         sta st1+2
-        sta st2+2
-        sta st3+2
         rts
-stpgb   sta st4+2
-        sta st5+2
-        sta st6+2
-        sta st7+2
+stpgb   sta st2+2
+        sta st3+2
         rts
 
 #include "pkt.inc"
