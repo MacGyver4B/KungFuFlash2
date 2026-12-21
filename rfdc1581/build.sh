@@ -21,13 +21,13 @@ python3 -I gendly.py 16
 head -n 75 crr.inc > crr4.inc
 x -l rfr5.lab -o rfr5.bin rfr5.a65
 x -DSLOWREAD=1 -l rfr5s.lab -o rfr5s.bin rfr5.a65
-# write - packet routines, NTSC and PAL drive code (the C64 part is the same). NOWP - no
-# packets while writing (a WD1772 needs each byte within 23.5 us; the packets do not leave
-# room), the next side comes during the verify only
-python3 -I genp.py 68 ntsc > /dev/null
-x -DNOWP=1 -DNSIDE=160 -l rfgn.lab -o rfgn.bin rfg.a65
-python3 -I genp.py 70 pal > /dev/null
-x -DNOWP=1 -DNSIDE=160 -l rfg.lab -o rfg.bin rfg.a65
+# write - packet routines (units of 4 bytes), NTSC and PAL drive code (the C64 part is the
+# same; the C64 waits 31 / 21 cycles before the pairs - CD). Units also while writing - the WD
+# bytes in the packet routine in windows from the measured data rate (genp.py)
+python3 -I genp.py 68 ntsc 31 > /dev/null
+x -DNSIDE=160 -l rfgn.lab -o rfgn.bin rfg.a65
+python3 -I genp.py 70 pal 21 > /dev/null
+x -DNSIDE=160 -l rfg.lab -o rfg.bin rfg.a65
 # format
 x -l rff.lab -o rff.bin rff.a65
 # measuring tool fdc1581-fenster.prg (timing of the drive CPU and the WD177x)

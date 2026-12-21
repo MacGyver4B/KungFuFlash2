@@ -32,7 +32,7 @@ REL     = $07
 NSIDE   = 160
 DBUF    = $6c00                 ; one track (5120 bytes, up to $7FFF)
 REU     = $df00
-FIN     = $6bf0                 ; final packet of the write (8 bytes)
+FIN     = $6bf0                 ; final unit of the write (4 bytes)
 EBUF    = $5600                 ; error table (3200 bytes)
 HT      = $5500                 ; headers of a read side (10 x 4 bytes), tail at +40 (4 bytes)
 HL      = $55fc                 ; headers and the tail are received here (end of the page)
@@ -468,6 +468,16 @@ ct6     lda wdrvtab,x
         sta dve+1
         lda #$03
         jsr upload
+        lda #<sdl0              ; delay before the pairs - PAL 21, NTSC 31 cycles
+        ldx $02a6
+        bne wdl1
+        lda #<sdl1
+wdl1    sta pg0+1
+        lda #>sdl0
+        ldx $02a6
+        bne wdl2
+        lda #>sdl1
+wdl2    sta pg0+2
         jsr kcal
         jsr wrrun
         lda #$0b                ; results from $0B00
@@ -1609,19 +1619,15 @@ wt1     dex
         sta reua
         sta reua+1
         sta reua+2
-ws0     jsr fetch               ; REU -> DBUF, rol-XOR
-        lda #$5a                ; final packet - $5A, rol-XOR, 0 x 5, $A5
+ws0     jsr fetch               ; REU -> DBUF, xor
+        lda #$5a                ; final unit - $5A, xor, 0, $A5
         sta FIN
         lda mx
         sta FIN+1
         lda #0
         sta FIN+2
-        sta FIN+3
-        sta FIN+4
-        sta FIN+5
-        sta FIN+6
         lda #$a5
-        sta FIN+7
+        sta FIN+3
         lda #$17                ; CLK low - ready
         sta PA2
         lda $dc0d
@@ -1645,7 +1651,7 @@ ws1     inc side
         jmp tstop
 
 ; ---- REU (reua) -> DBUF, 5120 bytes, one DMA per sector (512 bytes) - a DMA across the
-; 512 KB boundary of the REU wraps to 0 in VICE; rol-XOR of the bytes in send order -> mx
+; 512 KB boundary of the REU wraps to 0 in VICE; xor of the bytes -> mx
 fetch   lda reua
         sta ra
         lda reua+1
@@ -1683,7 +1689,7 @@ fe1     lda #0
         inc ra+2
 fe2     dex
         bne fe1
-        lda #<DBUF
+        lda #<DBUF              ; xor of the 5120 bytes -> mx
         sta src
         lda #>DBUF
         sta src+1
@@ -1691,40 +1697,13 @@ fe2     dex
         ldx #20
 f1      ldy #0
 f2      eor (src),y
-        asl
-        adc #0
         iny
         eor (src),y
-        asl
-        adc #0
         iny
         eor (src),y
-        asl
-        adc #0
         iny
         eor (src),y
-        asl
-        adc #0
         iny
-        eor (src),y
-        asl
-        adc #0
-        iny
-        eor (src),y
-        asl
-        adc #0
-        iny
-        eor (src),y
-        asl
-        adc #0
-        iny
-        eor (src),y
-        asl
-        adc #0
-        iny
-        asl                     ; one more per 8 bytes (packet) - errors at the same place
-        adc #0                  ; in every packet do not cancel out
-        cpy #0
         bne f2
         inc src+1
         dex
@@ -1732,8 +1711,9 @@ f2      eor (src),y
         sta mx
         rts
 
-; ---- send 20 pages from DBUF and the final packet (FIN) - per SRQ burst (FLAG) 8 bytes,
-; pairs every 12 cycles (cpk.inc from genp.py). A burst while the drive holds DATA low is a
+; ---- send 20 pages from DBUF and the final unit (FIN) - per SRQ burst (FLAG) 4 bytes,
+; pairs every 12 cycles (cpk.inc from genp.py) after a delay of 21 (PAL) / 31 (NTSC) cycles - jmp
+; into a nop slide (genp.py CD - there the WD bytes of the drive fit between the samples). A burst while the drive holds DATA low is a
 ; lead-in - only waited for. Between the packets CLK low, DATA released ($17) - ready.
 send    lda #>DBUF
         jsr setpg
@@ -1748,7 +1728,21 @@ pk      bit $dc0d
         bit PA2                 ; DATA low - lead-in
         bmi pg0
         jmp lead
-pg0
+pg0     jmp sdl0                ; patched - PAL sdl0, NTSC sdl1 (+10 cycles)
+sdl1    nop
+        nop
+        nop
+        nop
+        nop
+sdl0    nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
 #include "cpk.inc"
         nop                     ; the drive samples the last pair a little later - keep it on
         nop                     ; the lines for 20 cycles, then ready
@@ -1777,16 +1771,12 @@ pw      inc lp0+2               ; page end - the drive waits meanwhile
         inc lp1+2
         inc lp2+2
         inc lp3+2
-        inc lp4+2
-        inc lp5+2
-        inc lp6+2
-        inc lp7+2
         inc lr+2
         dec pg
         beq pf
 lr      ldx DBUF,y
         jmp pk
-pf      lda #>FIN               ; then the final packet
+pf      lda #>FIN               ; then the final unit
         jsr setpg
         ldy #<FIN
         ldx FIN
@@ -1797,10 +1787,6 @@ setpg   sta lp0+2
         sta lp1+2
         sta lp2+2
         sta lp3+2
-        sta lp4+2
-        sta lp5+2
-        sta lp6+2
-        sta lp7+2
         sta lr+2
         rts
 #endif

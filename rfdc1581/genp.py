@@ -8,18 +8,30 @@ relative to the DRQ found right before the jsr (write revolution). In the verify
 stx go to a dummy address.
 genp.py DS [system] -> pkt.inc, cpk.inc (C64 packet)"""
 import sys
-DS = int(sys.argv[1])
+DS = int(sys.argv[1])                      # drive cycles from the SDR write to the first pair (measured base)
 SYS = sys.argv[2] if len(sys.argv) > 2 else 'pal'
-WLO = int(sys.argv[3]) if len(sys.argv) > 3 else -5   # WD write window relative 64k
-WHI = int(sys.argv[4]) if len(sys.argv) > 4 else 38
-WLAST = int(sys.argv[5]) if len(sys.argv) > 5 else 38
+CD = int(sys.argv[3]) if len(sys.argv) > 3 else 0   # C64 delay before the first pair (cycles)
+import math
 R = 2e6 / (985248 if SYS == 'pal' else 1022727)
-P = 8
+P = 4                                      # bytes per packet (unit)
+# WD write windows (write cycle of stx WDD, t = 0 = first cycle of pkt): the DRQ of byte 0 lies
+# SMIN..SMAX cycles before t = 0 (rfg.a65 wq4b - 9-cycle poll, and, beq, jsr); data rate
+# PF..PS cycles per byte (Replica, fdc1581-zeit, slow side widened), WD1772 service time 47
+# (datasheet, also for writing), margins M1 / M2. (Before 21.12.2026 - 64 cycles per byte and
+# 8-byte packets - Lost Data while writing.)
+SMIN, SMAX, PF, PS, M1, M2 = 11, 20, 63.3, 64.6, 2, 3
+def wwin(k):
+    return math.ceil(k * PS - SMIN + M1), math.floor(k * PF - SMAX + 47 - M2)
+# after pkt (rts) the write loop needs this long up to its next write (rfg.a65 wq4b .. wq0 ..
+# wsrc) - the next byte's window must still be open then
+TAIL = 6 + 40 + 18 + 8
 PAIR = [0, 12, 24, 36]
 c64t = [7 + 48 * j + PAIR[k] for j in range(P) for k in range(4)]
 CB = 2
 # C64 packet
 c = []
+# (CD - the C64 waits that long before the first pair - rfdc1581.a65 send, jmp into a nop
+# slide, PAL 21 / NTSC 31; not in cpk.inc - the C64 part is the same for both)
 for j in range(P):
     if j:
         c += ['        nop', '        nop']
@@ -30,7 +42,7 @@ open('cpk.inc', 'w').write('\n'.join(c) + '\n')
 
 # ---- timeline
 T0SDR = 11                                 # write cycle of sta SDR (lda/sta CRA 0..5, lda/sta SDR 6..11)
-samples = [T0SDR + DS + round((t - 7) * R) for t in c64t]
+samples = [T0SDR + DS + round((t - 7 + CD) * R) for t in c64t]
 occ = {}
 items = []                                 # (start, [(text, cycles)], tag)
 def free(a, n):
@@ -49,7 +61,7 @@ for i, s in enumerate(samples):
     elif k == 1: ins += [('asl', 2)] * 3
     elif k == 2: ins += [('asl', 2)]
     else: ins += [('ldx bi', 3), ('sta $0c00+%d,x' % j, 5, 'st%d' % j),
-                  ('eor px', 3), ('asl', 2), ('adc #0', 2), ('sta px', 3)]
+                  ('eor px', 3), ('sta px', 3)]      # xor of the stream (order: the final unit)
     ins = [x if len(x) == 3 else (x[0], x[1], None) for x in ins]
     a = s - 3
     n = sum(x[1] for x in ins)
@@ -59,16 +71,13 @@ for i, s in enumerate(samples):
     for cc in range(a, a + n): occ[cc] = 'S%d' % i
     items.append((a, ins, 'S%d' % i))
 end_s = max(a + sum(x[1] for x in ins) for a, ins, _ in items)
-# WD bytes - write k in [64k - 9, 64k + 42]; as many as needed so that the next one's window
-# starts after the routine ends (plus rts)
+# WD bytes - as many as needed so that the next one's window starts after the routine ends
 WD = []
 k = 0
 while True:
-    lo, hi = 64 * k + WLO, 64 * k + WHI
+    lo, hi = wwin(k)
     if lo > end_s + 6:
         break
-    if 64 * (k + 1) + WLO > end_s + 6:
-        hi = min(hi, 64 * k + WLAST)              # the last one early - time for the loop after
     placed = None
     for w in range(max(lo, 0), hi + 1):          # write cycle of stx = w; group ldx(4) stx(4) iny(2)
         a = w - 7
@@ -111,6 +120,8 @@ for a, ins, tag in items:
         if x[2]: out.append(x[2])
         out.append('        %-22s; %4d %s' % (x[0], t, tag)); t += x[1]
 out.append('        rts                   ; %4d' % t)
+nlo, nhi = wwin(len(WD))                   # the byte after the routine - the write loop
+assert t + TAIL <= nhi, ('loop after pkt too late', t, TAIL, nhi)
 import re as _re
 for nm, tail in (('dlo', ['        bit $00']), ('dle', [])):
     used = [int(x) for x in _re.findall(r'jsr %s(\d+)' % nm, '\n'.join(out))]
@@ -136,6 +147,6 @@ out += ['',
  '; ---- A -> page of the source operands of the WD writes (xws0..)',
 ] + out_ws + [
 ]
-open('pkt.inc', 'w').write('\n'.join(out) + '\nNWP = %d\n' % n)
+open('pkt.inc', 'w').write('\n'.join(out) + '\nNWP = %d\nPKB = %d\n' % (n, P))
 print('%s DS=%d  routine %d cycles, %d WD bytes, last sample %d' % (SYS, DS, t, len(WD), samples[-1]))
 print('WD writes', WD)
