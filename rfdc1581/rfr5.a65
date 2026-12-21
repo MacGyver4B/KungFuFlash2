@@ -78,6 +78,8 @@ oddrb   = $1e55
 atl     = $1ea6               ; adv may send a tail
 skip    = $1ea7               ; sectors let pass (ring full)
 dl      = $1ea8               ; +1 deadline
+ntr     = $1eaa               ; tracks to read (bits set in tam)
+nrd     = $1eab               ; ... read so far
 lderr   = $1e56
 tmpl    = $1e57
 tmph    = $1e58
@@ -119,6 +121,53 @@ cur     = $bf                   ; sector being read
 
         * = $0300
 start   jmp init               ; (the start code lies in the ring - $1100, overwritten later)
+tam     .dsb 20, $ff            ; $0303 - tracks to read, bit n & 7 of byte n / 8 (M-W by the
+                                ; C64; all by default) - read in order, the C64 knows the list
+
+; ---- first track - count the tracks of tam, the first one (from init)
+first   lda #0
+        sta ntr
+        sta nrd
+        sta side
+fc1     jsr tbit
+        bcc fc2
+        inc ntr
+fc2     inc side
+        lda side
+        cmp #NSIDE
+        bne fc1
+        lda #$ff
+        sta side
+
+; ---- next track of tam -> side (track number 0 .. NSIDE-1), trk (physical 0-79), head
+; (1 - side 0, 0 - side 1)
+nxtn    inc side
+        jsr tbit
+        bcc nxtn
+        lda side
+        lsr
+        sta trk
+        lda #0
+        rol
+        eor #1
+        sta head
+        rts
+
+; ---- C = bit side of tam
+tbit    lda side
+        and #7
+        tay
+        lda side
+        lsr
+        lsr
+        lsr
+        tax
+        lda tam,x
+tb1     lsr
+        dey
+        bpl tb1
+        rts
+
 ; free room for later code - the rest keeps its addresses (and so its timing) as before
         .dsb $03cf - *, 0
 
@@ -327,19 +376,13 @@ sdone   jsr final
         lda #$80
         sta tailf,x
         jsr adv
-        inc side
-        lda side
-        cmp #NSIDE
+        inc nrd
+        lda nrd
+        cmp ntr
         beq drain
-        lda head
-        beq nt1
-        lda #0
-        sta head
+        jsr nxtn
         jmp nside
-nt1     lda #1
-        sta head
-        inc trk
-        jmp nside
+        .dsb $05b0 - *, 0       ; (the code from here keeps its addresses - timing as before)
 drain   jsr adv                 ; everything out
         lda used
         bne dr1
@@ -1046,11 +1089,10 @@ ok1     lda #$ff
         sta CIAPA
         lda #$09                ; restore
         jsr wdcmd
-        lda #0                  ; (side, trk, queue - 0 from the clearing above)
+        lda #0                  ; (queue - 0 from the clearing above)
         sta sum
         sta gl
-        lda #1
-        sta head
+        jsr first               ; tracks of tam - side, trk, head of the first
         lda #$ff
         sta curtrk
         lda #<RING

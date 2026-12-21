@@ -405,7 +405,30 @@ cm3     lda $02a6               ; reading - PAL only
         ldy #>msgnt
         jsr prs
         jmp cmain
-cm4     jsr dreset
+cm4     lda #0
+        sta rpass
+        ldx #NSIDE-1            ; results - tracks not read count as good
+c40     sta res,x
+        dex
+        cpx #$ff
+        bne c40
+        lda smart
+        bne c41
+        ldx #19                 ; full - all tracks
+        lda #$ff
+c4a     sta wtam,x
+        dex
+        bpl c4a
+        bmi c42
+c41     jsr reuclr              ; smart - REU 0 (what is not read stays 0), first track 40 alone
+        ldx #19
+        lda #0
+c4b     sta wtam,x
+        dex
+        bpl c4b
+        lda #$c0                ; tracks 78, 79 (track 40 - header, BAM, directory)
+        sta wtam+9
+c42     jsr dreset
         lda #<rdrv
         sta src
         lda #>rdrv
@@ -426,7 +449,43 @@ cm4     jsr dreset
         sta dve+1
         lda #$1f
         jsr upload
-        jsr rdrun
+c43     lda smart
+        beq c44
+        ldx #drt-dmw            ; M-W tam of the read drive code
+        jsr mwt
+c44     jsr rdrun
+        lda smart
+        beq c49
+        lda rpass
+        bne c49
+        inc rpass               ; smart, after track 40 - the used tracks from its BAM (a D81
+        jsr isd81               ; without a valid header - all tracks)
+        bcs c45
+        jsr mkbam
+        jmp c46
+c45     ldx #19
+        lda #$ff
+c45a    sta wtam,x
+        dex
+        bpl c45a
+c46     lda wtam+9              ; track 40 is in
+        and #$3f
+        sta wtam+9
+        jsr cntw
+        beq c49
+        jsr dreset              ; ring part again (start code, ENC - overwritten by the read)
+        lda #<(rdrv+$0d00)
+        sta src
+        lda #>(rdrv+$0d00)
+        sta src+1
+        lda #<(rdrv+$0f00)
+        sta dve
+        lda #>(rdrv+$0f00)
+        sta dve+1
+        lda #$10
+        jsr upload
+        jmp c43
+c49     jsr tstop
         jsr showres
 
 target  lda #<msgct
@@ -524,8 +583,7 @@ wdl1    lda cpkn,x
 wdl2
         jsr kcal
         ldx #dmt-dmw            ; M-W tam, fall
-        ldy #27
-        jsr dcmd
+        jsr mwt
         lda pass                ; time from the start of the first pass (as before) to the end
         bne ct5w
         jsr tstart
@@ -1322,6 +1380,8 @@ rdrun   lda #REL                ; K - the fixed bits of PA2 after the fold
         sta kc1+1
         sta kc2+1
         sta kc3+1
+        lda rpass               ; second run (smart) - error table, message, time go on
+        bne rdr2
         lda #<EBUF              ; error table - all 1 (no error)
         sta n
         lda #>EBUF
@@ -1339,7 +1399,7 @@ eb1     sta (n),y
         ldy #>msgrp
         jsr prs
         jsr tstart
-        lda $d011               ; screen off already now - it only takes effect from the next
+rdr2    lda $d011               ; screen off already now - it only takes effect from the next
         and #$ef                ; frame, the ~25 ms wait below covers that (no badlines later)
         sta $d011
         jsr mecall              ; UNLISTEN starts the drive code
@@ -1358,11 +1418,14 @@ rw1     dex
         sta $dc0d
         lda #0
         sta side
-sl      jsr recv
+sl      ldx side                ; only the tracks in wtam
+        jsr tst
+        beq sln
+        jsr recv
         jsr check
         jsr store
         inc $d020
-        inc side
+sln     inc side
         lda side
         cmp #NSIDE
         bne sl
@@ -1386,8 +1449,33 @@ sl      jsr recv
         sta REU+1
         jsr kernon
         lda #15
-        jsr CLOSE               ; blocks until the drive is back in the DOS
-        jmp tstop
+        jmp CLOSE               ; blocks until the drive is back in the DOS
+
+; ---- REU 0 - 819200 bytes from zb (C64 address fixed), 12 x 64 KB + 32 KB
+reuclr  lda #0
+        sta REU+4
+        sta REU+5
+        sta REU+6
+        sta REU+7
+        sta REU+8
+        lda #<zb
+        sta REU+2
+        lda #>zb
+        sta REU+3
+        lda #$80                ; C64 address fixed
+        sta REU+$0a
+        ldx #12
+rc1     lda #$90                ; C64 -> REU (the REU address runs on)
+        sta REU+1
+        dex
+        bne rc1
+        lda #>32768
+        sta REU+8
+        lda #$90
+        sta REU+1
+        lda #0
+        sta REU+$0a
+        rts
 
 ; ---- receive a track - per sector a header ($A5, track, flags, $5A - flags bit 7 empty, bits 6-4
 ; WD status, bits 3-0 sector) to HT + 4 * (sector - 1), then - unless empty - 512 bytes to
@@ -2127,6 +2215,7 @@ tsxv     .byt 0
 cn      .byt 0
 nrw     .byt 0                  ; tracks written a second time
 pass    .byt 0                  ; write pass - 0 first, 1 empty tracks (smart, unformatted), 2 errors
+rpass   .byt 0                  ; read run - 0 first, 1 second (smart)
 smart   .byt 0                  ; 1 - smart copy (only the tracks with used blocks)
 
 ; tail of a unit (genwr.py C_CHK, C_RDY, C_NEXT) - C64 cycles from the write of the last pair (w)
@@ -2510,6 +2599,28 @@ dr3     dex
         dey
         bne dr2
         rts
+; ---- M-W of the track list - X = offset of the command (6 bytes, the last one the length) in
+; dmw; the data from wtam (wtam, wfall)
+mwt     stx dct
+        jsr cmdopen
+        ldx dct
+        ldy #6
+mw1     lda dmw,x
+        jsr CHROUT
+        inx
+        dey
+        bne mw1
+        lda dmw-1,x
+        sta dct+1
+        ldx #0
+mw2     lda wtam,x
+        jsr CHROUT
+        inx
+        cpx dct+1
+        bne mw2
+        jsr CLRCHN
+        lda #15
+        jmp CLOSE
 dcmd    stx dct                 ; X = offset in dmw, Y = length
         sty dct+1
         jsr cmdopen
@@ -2525,6 +2636,7 @@ dc1     lda dmw,x
 dmw     .byt "M-W", $fb, $01, 1, 0
 dme     .byt "M-E", $ca, $af
 dct     .byt 0, 0
+drt     .byt "M-W", $03, $03, 20 ; tam of the read drive code (rfr5.a65 - $0303)
 dmt     .byt "M-W", $07, $03, 21 ; tam, fall of the write drive code (rfw.a65 - $0307, $031B)
 wtam    .dsb 20, $ff            ; tracks to write - bit n & 7 of byte n / 8
 wfall   .byt 0                  ; 1 - format every track
