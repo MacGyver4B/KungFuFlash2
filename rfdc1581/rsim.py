@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""rsim.py - RFDC1581 read, cycle exact: 1581 drive code (rfr4.bin) and C64 receive (rfdc1581.prg
+"""rsim.py - RFDC1581 read, cycle exact: 1581 drive code (rfr5.bin, two parts) and C64 receive (rfdc1581.prg
 recv) on two py65 CPUs, bus lines, CIA FLAG, a WD1772 model with a drifting data rate.
 Checks - data and headers per side, Lost Data (47 cycles), the distance of every C64 sample of
 DATA/CLK to the nearest line change (drive cycles).
-rsim.py BUILD SIDES [seed] [pmin pmax] - BUILD with rfr4.bin (NSIDE >= SIDES), rfdc1581.prg/.lab
-(build.sh output), py65. PPM (env) - the C64 clock off by that much."""
+rsim.py BUILD SIDES [seed] [pmin pmax] - BUILD with rfr5.bin (NSIDE >= SIDES), rfdc1581.prg/.lab
+(build.sh output), py65. Env - PPM C64 clock off, IMG D81 as disk data, CWAIT C64 time per side
+(C64 cycles), CSTART C64 start, ERRP CRC error rate."""
 import sys, random, bisect
 from py65.devices.mpu6502 import MPU
 
@@ -19,7 +20,7 @@ LIM = 47
 
 def labels(f):
     return {l.split(',')[0].strip(): int(l.split(',')[1], 16) for l in open(f) if l.strip()}
-dl = labels(B + '/rfr4.lab'); cl = labels(B + '/rfdc1581.lab')
+dl = labels(B + '/rfr5.lab'); cl = labels(B + '/rfdc1581.lab')
 
 # ---------------- bus
 class Bus:
@@ -44,11 +45,16 @@ class Bus:
 bus = Bus()
 
 # ---------------- disk / WD
+IMGD = open(os.environ['IMG'], 'rb').read() if os.environ.get('IMG') else None
 def sector_data(side, sec):
+    if IMGD: return IMGD[side * 5120 + (sec - 1) * 512:side * 5120 + sec * 512]
     r = random.Random(side * 100 + sec + 1000 * SEED)
     if (side + sec) % 7 == 3:
         return bytes(512)
-    return bytes(r.randrange(256) for _ in range(512))
+    d = bytes(r.randrange(256) for _ in range(512))
+    if (side + sec) % 7 == 5:
+        d = bytes(400) + d[400:]
+    return d
 
 class WD:
     def __init__(s):
@@ -57,7 +63,7 @@ class WD:
         s.skew = 0
     def angle(s, t): return (t + s.skew) % REV
     def id_time(s, t, sec):             # next time the ID of sec passes after t
-        a = (sec - 1) * 40000
+        a = (sec - 1) * 38000             # 19 ms apart (measured), index gap after 10
         base = t - s.angle(t)
         x = base + a
         while x < t + 100: x += REV
@@ -78,6 +84,7 @@ class WD:
                 x += per
             s.data = sector_data(s.side, s.sect); s.next = 0
             s.end = s.drq[-1] + 200; s.kind = 'rd'
+            s.crc = 1 if rnd.random() < float(os.environ.get('ERRP', 0)) else 0
         elif v & 0xf0 == 0xc0:          # read address - next ID
             best = min(range(1, 11), key=lambda q: s.id_time(t, q))
             ti = s.id_time(t, best)
@@ -94,6 +101,7 @@ class WD:
         return None
     def rstat(s, t):
         b = 1 if t < s.end else 0
+        if s.kind == 'rd' and t >= s.end and getattr(s, 'crc', 0): b |= 8
         p = s.pending(t)
         if p is not None and t < s.end: b |= 2
         return b | (4 if s.ld else 0)
@@ -105,16 +113,21 @@ class WD:
         if s.kind == 'rd':
             s.maxlat = max(s.maxlat, lat); s.lat.append(lat)
             if lat > LIM: s.ld = 1
+            if lat > 44: LATE.append((p, round(lat, 1), dm.pc))
         s.next += 1
         return s.data[p]
 wd = WD()
+LATE = []
 
 # ---------------- drive memory
 class DMem:
     def __init__(s):
-        s.m = bytearray(65536); s.t = 0; s.sdr_t = []
+        s.m = bytearray(65536); s.t = 0; s.sdr_t = []; s.tb0 = 0; s.tbl = 0xffff
     def __getitem__(s, a):
         if isinstance(a, slice): return [s[i] for i in range(*a.indices(65536))]
+        if a in (0x4006, 0x4007):
+            v = (s.tbl - int((s.t - s.tb0) // 8)) & 0xffff
+            return v & 0xff if a == 0x4006 else v >> 8
         if a == 0x6000: return wd.rstat(s.t)
         if a == 0x6003: return wd.rdata(s.t)
         if a == 0x4001:
@@ -128,12 +141,15 @@ class DMem:
         elif a == 0x6002: wd.sect = v
         elif a == 0x6003: wd.track = v
         elif a == 0x400c: bus.flag_t = s.t + 16          # first SRQ edge of the burst
+        elif a == 0x400f:
+            if v & 1: s.tb0 = s.t; s.tbl = s.m[0x4006] | s.m[0x4007] << 8
         elif a == 0x4000:
             s.m[a] = v; wd.side = drvside(); return
         s.m[a] = v
 dm = DMem()
-img = open(B + '/rfr4.bin', 'rb').read()
-dm.m[0x300:0x300 + len(img)] = img
+img = open(B + '/rfr5.bin', 'rb').read()
+dm.m[0x300:0x1100] = img[:0xe00]
+dm.m[0x1f00:0x1f00 + len(img) - 0xe00] = img[0xe00:]
 
 # ---------------- C64 memory
 class CMem:
@@ -162,7 +178,7 @@ la = prg[0] | prg[1] << 8
 cm.m[la:la + len(prg) - 2] = prg[2:]
 
 def drvside():
-    return dm.m[0xb6]
+    return dm.m[dl['side']]
 
 # sample instructions - every lda/eor PA2 in crr4 and the continuation bit
 import re
@@ -192,7 +208,7 @@ cm.m[STOP] = 0x4c; cm.m[STOP + 1] = STOP & 0xff; cm.m[STOP + 2] = STOP >> 8
 dm.m[0x200] = 0x4c; dm.m[0x201] = 0x00; dm.m[0x202] = 0x02    # drive rts target - loop
 D.sp = 0xf0; D.memory[0x1f1] = 0xff; D.memory[0x1f2] = 0x01    # return to $0200
 
-DIO = {0x4001, 0x400c, 0x400e, 0x4000, 0x6000, 0x6001, 0x6002, 0x6003, 0x4003, 0x4004, 0x4005, 0x400d}
+DIO = {0x4001, 0x400c, 0x400e, 0x400f, 0x4006, 0x4007, 0x4000, 0x6000, 0x6001, 0x6002, 0x6003, 0x4003, 0x4004, 0x4005, 0x400d}
 CIO = {0xdd00, 0xdc0d}
 # instructions with an abs operand (and their length - 3)
 def io_time(mpu, mem, ios):
@@ -215,34 +231,48 @@ def cstart():
     cm.m[cl['side']] = side_c
 side_c = 0
 cstart()
-ct = 30000.0                            # the C64 starts after the drive set up (its first burst)
+ct = float(os.environ.get("CSTART", 30000))                            # the C64 starts after the drive set up (its first burst)
 
 results = []
+EMPTY = [0]
 cwait = 0
 fail = 0
 while side_c < SIDES and dt < 5e7:
     # next key
     if C.pc == STOP and cwait == 0:
         # side received - check
-        hts = bytes(cm.m[cl['HT'] if 'HT' in cl else 0x5500:][:44]) if False else bytes(cm.m[0x5500:0x552c])
+        hts = bytes(cm.m[0x5500:0x552c])
         dbuf = bytes(cm.m[0x6c00:0x6c00 + 5120])
         ok = True; msgs = []
-        rep = hts[41]
+        rep = 0
         x = 0
-        for b in dbuf: x ^= b
         for b in hts[:40]: x ^= b
-        if hts[40] != 0x3c or hts[43] != 0xc3 or x != hts[42]: ok = False; msgs.append('tail/sum')
-        for i in range(10):
-            h = hts[4 * i:4 * i + 4]
-            if h[0] != 0xa5 or h[1] != side_c or h[3] != 0x5a: ok = False; msgs.append('hdr%d %s' % (i, h.hex())); continue
-            sec = h[2] & 15
-            if dbuf[512 * i:512 * i + 512] != sector_data(side_c, sec): ok = False; msgs.append('data %d/%d' % (i, sec))
+        for sec in range(1, 11):
+            h = hts[4 * sec - 4:4 * sec]
+            if h[0] != 0xa5 or h[1] != side_c or h[3] != 0x5a or h[2] & 15 != sec:
+                ok = False; msgs.append('hdr%d %s' % (sec, h.hex())); continue
+            want = sector_data(side_c, sec)
+            if h[2] & 0x80:
+                if any(want) and not h[2] & 0x70: ok = False; msgs.append('empty? %d' % sec)
+                if not any(want): EMPTY[0] += 1
+            else:
+                if dbuf[512 * sec - 512:512 * sec] != want: ok = False; msgs.append('data %d' % sec)
+                for b in dbuf[512 * sec - 512:512 * sec]: x ^= b
+            if h[2] & 0x70: msgs.append('stat%d=%02x' % (sec, h[2]))
+        if hts[40] != 0x3c or hts[41] != side_c or hts[43] != 0xc3 or x != hts[42]: ok = False; msgs.append('tail/sum %s %02x' % (hts[40:44].hex(), x))
+        # the C64 check routine itself
+        C.pc = cl['check']; C.sp = 0xf0
+        C.memory[0x1f1] = (STOP - 1) & 0xff; C.memory[0x1f2] = (STOP - 1) >> 8
+        n = 0
+        while C.pc != STOP and n < 200000:
+            C.step(); n += 1
+        ck = cm.m[cl['ckerr']]
+        if ck: ok = False; msgs.append('C64 check %d werr %d cks %02x' % (ck, cm.m[cl['werr']], cm.m[cl['cks']]))
         results.append((side_c, ok, rep, msgs, ct))
         print('side %d ok=%s rep=%02x %s  t=%.3f s  maxlat=%.1f' % (side_c, ok, rep, ' '.join(msgs[:4]), ct / 985248, wd.maxlat), flush=True)
         if not ok and rep & 0x80 == 0: fail += 1
-        if rep & 0x80 == 0:
-            side_c += 1
-        cwait = rnd.choice([3000, 15000, 40000, 90000])   # REU store etc. - not ready meanwhile
+        side_c += 1
+        cwait = int(__import__("os").environ.get("CWAIT", 0)) or rnd.choice([3000, 15000, 40000, 90000])   # REU store etc.
         continue
     if C.pc == STOP and cwait:
         ct += cwait; cwait = 0; cstart(); continue
@@ -251,7 +281,7 @@ while side_c < SIDES and dt < 5e7:
     dk = dt + (di if di is not None else 0)
     ck = (ct + (ci if ci is not None else 0)) * R
     if dk <= ck:
-        dm.t = dt + (di if di is not None else dn - 1)
+        dm.t = dt + (di if di is not None else dn - 1); dm.pc = D.pc
         c0 = D.processorCycles; D.step(); dt += D.processorCycles - c0
     else:
         cm.t = ct + (ci if ci is not None else cn - 1); cm.pc = C.pc
@@ -269,4 +299,11 @@ for t, pc in cm.samples:
 mg.sort()
 print('sides %d, failed %d, samples %d, closest to a line change %s drive cycles' % (len(results), fail, len(mg), ['%.1f' % x for x in mg[:8]]))
 print('WD max latency %.1f (limit %d), lat > 40 - %d' % (wd.maxlat, LIM, sum(1 for l in wd.lat if l > 40)))
-print('time %.3f s for %d sides' % (ct / 985248, side_c))
+print('time %.3f s for %d sides, empty sectors skipped %d' % (ct / 985248, side_c, EMPTY[0]))
+
+inv = sorted((v, k) for k, v in dl.items() if 0x300 <= v < 0x2000 and k not in ('ENC','end','end2'))
+def dnear(a):
+    i = bisect.bisect_right([x[0] for x in inv], a) - 1
+    return '%s+%d' % (inv[i][1], a - inv[i][0])
+import collections
+print('late', collections.Counter(dnear(pc) for p, l, pc in LATE).most_common(8), LATE[:6])
