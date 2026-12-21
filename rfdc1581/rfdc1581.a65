@@ -32,9 +32,13 @@ REL     = $07
 NSIDE   = 160
 DBUF    = $6c00                 ; one track (5120 bytes, up to $7FFF)
 REU     = $df00
-FIN     = $6bf0                 ; final unit of the write (4 bytes)
+HDRB    = $6afc                 ; write - header of a track (4 bytes at a page end)
+FINB    = $6bfc                 ; ... final unit
+sp      = $f7                   ; write - send pointer (low byte 0), $F7/$F8
+curp    = $f9                   ; ... page of the segment (0 = list done)
+si      = $fa                   ; ... next entry of the segment list
 EBUF    = $5600                 ; error table (3200 bytes)
-HT      = $5500                 ; headers of a read side (10 x 4 bytes), tail at +40 (4 bytes)
+HT      = $5500                 ; headers of a read track (10 x 4 bytes), tail at +40 (4 bytes)
 HL      = $55fc                 ; headers and the tail are received here (end of the page)
 src     = $fb
 n       = $fd
@@ -238,7 +242,9 @@ fm6a    jsr mkdir40             ; header, BAM, directory -> DBUF (1024 bytes)
         lda #15
         jsr CLOSE
         jsr tstop
-        lda #$07                ; results from $0700
+        lda #0                  ; results from $0700
+        sta mroff
+        lda #$07
         jsr mrres
         jsr showres
         jsr dcheck              ; I0 - the DOS reads the new disk
@@ -468,19 +474,20 @@ ct6     lda wdrvtab,x
         sta dve+1
         lda #$03
         jsr upload
-        lda #<sdl0              ; delay before the pairs - PAL 21, NTSC 31 cycles
-        ldx $02a6
-        bne wdl1
-        lda #<sdl1
-wdl1    sta pg0+1
-        lda #>sdl0
-        ldx $02a6
+        lda $02a6               ; units of the frames - NTSC - its unit over the PAL one
         bne wdl2
-        lda #>sdl1
-wdl2    sta pg0+2
+        ldx #0
+wdl1    lda cpkn,x
+        sta cpkp,x
+        inx
+        cpx #cpkne-cpkn
+        bne wdl1
+wdl2
         jsr kcal
         jsr wrrun
-        lda #$0b                ; results from $0B00
+        lda #8                  ; results from $0B08
+        sta mroff
+        lda #$0b
         jsr mrres
         jsr showres
         lda bad
@@ -1161,9 +1168,9 @@ sl      jsr recv
         jsr CLOSE               ; blocks until the drive is back in the DOS
         jmp tstop
 
-; ---- receive a side - per sector a header ($A5, side, flags, $5A - flags bit 7 empty, bits 6-4
+; ---- receive a track - per sector a header ($A5, track, flags, $5A - flags bit 7 empty, bits 6-4
 ; WD status, bits 3-0 sector) to HT + 4 * (sector - 1), then - unless empty - 512 bytes to
-; DBUF + (sector - 1) * 512; the sectors in any order; then the tail ($3C, side, sum, $C3) to
+; DBUF + (sector - 1) * 512; the sectors in any order; then the tail ($3C, track, sum, $C3) to
 ; HT + 40. Units of 4 bytes - alone (CLK low = ready, FLAG, CLK released, DATA high = time mark)
 ; or in a stream - after the last pair DATA low = one more unit follows, at once in the same
 ; time, or - when wstep turns the page (after a header, data page 1, page 2) - after the next
@@ -1280,7 +1287,7 @@ wt      cmp #$3c
         lda #1
         sta wdone
         rts
-wbad    lda #1                  ; neither - out of step, the side is bad
+wbad    lda #1                  ; neither - out of step, the track is bad
         sta werr
         ldy #<HL
         rts
@@ -1293,7 +1300,7 @@ setdb   sta db0+2
         sta db3+2
         rts
 
-; ---- tail ($3C, side, $C3), all 10 headers ($A5, side, $5A), sum (xor of the headers and the
+; ---- tail ($3C, track, $C3), all 10 headers ($A5, track, $5A), sum (xor of the headers and the
 ; data of the sectors that are not empty) -> ckerr ($01 = wrong)
 check   lda #0
         sta ckerr
@@ -1619,18 +1626,7 @@ wt1     dex
         sta reua
         sta reua+1
         sta reua+2
-ws0     jsr fetch               ; REU -> DBUF, xor
-        lda #$5a                ; final unit - $5A, xor, 0, $A5
-        sta FIN
-        lda mx
-        sta FIN+1
-        lda #0
-        sta FIN+2
-        lda #$a5
-        sta FIN+3
-        lda #$17                ; CLK low - ready
-        sta PA2
-        lda $dc0d
+ws0     jsr fetch               ; REU -> DBUF; empty sectors, xor, header, final unit, list
         jsr send
         lda #REL
         sta PA2
@@ -1645,6 +1641,8 @@ ws1     inc side
         lda side
         cmp #NSIDE
         bne ws0
+wsd     bit PA2                 ; the drive pulls DATA low once the last track is in - then
+        bmi wsd                 ; CLOSE (ATN) waits until it is back in the DOS
         jsr kernon
         lda #15
         jsr CLOSE               ; blocks until the drive is back in the DOS
@@ -1689,106 +1687,203 @@ fe1     lda #0
         inc ra+2
 fe2     dex
         bne fe1
-        lda #<DBUF              ; xor of the 5120 bytes -> mx
-        sta src
+        lda #0                  ; per sector - empty (only zero bytes) or data (xor, mask bit,
+        sta cks                 ; two pages in the segment list)
+        sta mlo
+        sta mhi
+        ldx #0
+        stx si
+        lda #>HDRB              ; header first
+        sta segp
+        lda #<HDRB
+        sta segy
+        inc si
         lda #>DBUF
-        sta src+1
+        sta ca
+fx1     lda ca
+        jsr zpage
+        bne fx2
+        lda ca
+        clc
+        adc #1
+        jsr zpage
+        bne fx2
+        clc                     ; empty
+        bcc fx3
+fx2     lda ca                  ; data
+        jsr xpage
+        lda ca
+        clc
+        adc #1
+        jsr xpage
+        ldx si
+        lda ca
+        sta segp,x
+        clc
+        adc #1
+        sta segp+1,x
         lda #0
-        ldx #20
-f1      ldy #0
-f2      eor (src),y
-        iny
-        eor (src),y
-        iny
-        eor (src),y
-        iny
-        eor (src),y
-        iny
-        bne f2
-        inc src+1
+        sta segy,x
+        sta segy+1,x
+        inx
+        inx
+        stx si
+        sec
+fx3     ror mhi                 ; mask - sector 1 ends in bit 0 of mlo
+        ror mlo
+        inc ca
+        inc ca
+        lda ca
+        cmp #>(DBUF+20*256)
+        bne fx1
+        ldx #6                  ; 10 bits in - 6 more shifts down
+fx4     lsr mhi
+        ror mlo
         dex
-        bne f1
-        sta mx
-        rts
-
-; ---- send 20 pages from DBUF and the final unit (FIN) - per SRQ burst (FLAG) 4 bytes,
-; pairs every 12 cycles (cpk.inc from genp.py) after a delay of 21 (PAL) / 31 (NTSC) cycles - jmp
-; into a nop slide (genp.py CD - there the WD bytes of the drive fit between the samples). A burst while the drive holds DATA low is a
-; lead-in - only waited for. Between the packets CLK low, DATA released ($17) - ready.
-send    lda #>DBUF
-        jsr setpg
-        lda #20
-        sta pg
+        bne fx4
+        lda #$a5                ; header - $A5, mask lo, mask hi, $5A
+        sta HDRB
+        lda mlo
+        sta HDRB+1
+        lda mhi
+        sta HDRB+2
+        lda #$5a
+        sta HDRB+3
+        lda #$5a                ; final unit - $5A, x, 0, $A5 - x makes the xor of the track 0
+        sta FINB
+        lda mlo
+        eor mhi
+        eor cks
+        sta FINB+1
         lda #0
-        sta lastp
-        ldy #0
-        ldx DBUF
-pk      bit $dc0d
-        bpl pk
-        bit PA2                 ; DATA low - lead-in
-        bmi pg0
-        jmp lead
-pg0     jmp sdl0                ; patched - PAL sdl0, NTSC sdl1 (+10 cycles)
-sdl1    nop
-        nop
-        nop
-        nop
-        nop
-sdl0    nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-#include "cpk.inc"
-        nop                     ; the drive samples the last pair a little later - keep it on
-        nop                     ; the lines for 20 cycles, then ready
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        nop
-        lda #$17                ; ready
-        sta PA2
-        lda lastp
-        bne sx
-        cpy #0
-        beq pw
-        jmp pk
-lead    lda #20                 ; until the burst is over, then FLAG off
-        sta tmp
-pl1     dec tmp
-        bne pl1
-        lda $dc0d
-        jmp pk
-pw      inc lp0+2               ; page end - the drive waits meanwhile
-        inc lp1+2
-        inc lp2+2
-        inc lp3+2
-        inc lr+2
-        dec pg
-        beq pf
-lr      ldx DBUF,y
-        jmp pk
-pf      lda #>FIN               ; then the final unit
-        jsr setpg
-        ldy #<FIN
-        ldx FIN
-        inc lastp
-        jmp pk
-sx      rts
-setpg   sta lp0+2
-        sta lp1+2
-        sta lp2+2
-        sta lp3+2
-        sta lr+2
+        sta FINB+2
+        lda #$a5
+        sta FINB+3
+        ldx si
+        lda #>FINB
+        sta segp,x
+        lda #<FINB
+        sta segy,x
+        lda #0                  ; end of the list
+        sta segp+1,x
         rts
+; ---- A = page - Z set if it holds only zero bytes (stops at the first other byte)
+zpage   sta zo0+2
+        sta zo1+2
+        sta zo2+2
+        sta zo3+2
+        sta zo4+2
+        sta zo5+2
+        sta zo6+2
+        sta zo7+2
+        ldy #0
+zl      lda #0
+zo0     ora $ff00,y
+zo1     ora $ff01,y
+zo2     ora $ff02,y
+zo3     ora $ff03,y
+zo4     ora $ff04,y
+zo5     ora $ff05,y
+zo6     ora $ff06,y
+zo7     ora $ff07,y
+        bne zx
+        tya
+        clc
+        adc #8
+        tay
+        bcc zl
+        lda #0
+zx      rts
+mlo     .byt 0
+mhi     .byt 0
+segp    .dsb 24, 0              ; segment list - page (0 = end), start offset
+segy    .dsb 24, 0
+
+; ---- send the segment list (header, pages of the sectors with data, final unit) - units of 4
+; bytes. Ready (CLK low) - the drive pulls DATA low, releases it (time mark), then DATA high - a
+; unit with the frame gaps (cpkp / cpkn, genwr.py - the drive writes WD bytes between the
+; samples), DATA low - a stream starts (cpks). After a unit the tail checks DATA - low - the next
+; unit at once (stream), high - ready again.
+send    lda #0
+        sta si
+        ldx si                  ; first segment
+        lda segy,x
+        tay
+        lda segp,x
+        sta sp+1
+        sta curp
+        inc si
+        lda #0
+        sta sp
+        lda (sp),y
+        tax
+        lda #$17                ; CLK low - ready
+        sta PA2
+pk      bit PA2                 ; DATA low - a unit comes
+        bmi pk
+pm      bit PA2                 ; DATA high - the time mark (genwr.py RISE, D1, MS)
+        bpl pm
+        nop                     ; D1 = 5
+        bit $fb
+        bit PA2                 ; type - DATA high - a frame unit, low - a stream (cpks)
+        bmi cpkp
+        jmp cpks
+#include "cwrp.inc"
+        .dsb 24, $ea            ; (room for the NTSC unit - copied over cpkp at the start)
+pst
+#include "cwrs.inc"
+; tail of a unit (genwr.py C_CHK, C_RDY, C_NEXT) - C64 cycles from the write of the last pair (w)
+        .dsb ((((* & $ff) + $50) >> 8) * (256 - (* & $ff))), $ea  ; (no page cross in utail)
+utail   nop
+        bit PA2                 ; w+21 - DATA low - the drive wants the next unit at once
+        bpl ucont
+        iny                     ; next byte (page end - next segment)
+        beq utn
+        lda (sp),y
+        tax
+        lda #$17                ; w+40 - ready (CLK low)
+        sta PA2
+        jmp pk
+utn     ldx si                  ; next segment - page (0 = list done), start offset
+        lda segy,x
+        tay
+        lda segp,x
+        sta sp+1
+        sta curp
+        inc si
+        lda curp
+        beq usx
+        lda (sp),y
+        tax
+        lda #$17
+        sta PA2
+        jmp pk
+usx     rts
+ucont   iny                     ; w+25 - constant time up to cpks (the drive counts on it)
+        beq uct
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        jmp uc2
+uct     ldx si                  ; w+30 - next segment
+        lda segy,x
+        tay
+        lda segp,x
+        sta sp+1
+        sta curp
+        inc si
+uc2     lda (sp),y              ; w+54
+        tax
+        jmp cpks                ; first pair at w+71
+utend
 #endif
 
 ; ======================================================================================
@@ -1992,6 +2087,8 @@ rs1     jsr cmdopen
         lda #"R"
         jsr CHROUT
         lda part
+        clc
+        adc mroff
         jsr CHROUT
         lda mrpg
         jsr CHROUT
@@ -2018,6 +2115,7 @@ rs2     jsr CHRIN
         bcc rs1
         rts
 mrpg    .byt 0
+mroff   .byt 0
 
 ; ---- tracks with an error (DOS count - TRACK 1-80 SIDE 0/1), time
 showres lda #13
@@ -2327,7 +2425,6 @@ pg      .byt 0
 bad     .byt 0
 part    .byt 0
 mx      .byt 0
-lastp   .byt 0
 wst     .byt 0                  ; recv - what lands next (wstep)
 wdone   .byt 0
 werr    .byt 0
@@ -2363,10 +2460,11 @@ rdrv2
 #endif
 rdrvend
 wdrv
-        .bin 0, 0, "rfg.bin"
+        .bin 0, 0, "rfw.bin"
 wdrvend
 wdrvn
-        .bin 0, 0, "rfgn.bin"
+        .bin 0, 0, "rfwn.bin"
 wdrvnend
+#include "cwrn.inc"
 #endif
 progend

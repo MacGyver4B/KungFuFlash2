@@ -21,13 +21,12 @@ python3 -I gendly.py 16
 head -n 75 crr.inc > crr4.inc
 x -l rfr5.lab -o rfr5.bin rfr5.a65
 x -DSLOWREAD=1 -l rfr5s.lab -o rfr5s.bin rfr5.a65
-# write - packet routines (units of 4 bytes), NTSC and PAL drive code (the C64 part is the
-# same; the C64 waits 31 / 21 cycles before the pairs - CD). Units also while writing - the WD
-# bytes in the packet routine in windows from the measured data rate (genp.py)
-python3 -I genp.py 68 ntsc 31 > /dev/null
-x -DNSIDE=160 -l rfgn.lab -o rfgn.bin rfg.a65
-python3 -I genp.py 70 pal 21 > /dev/null
-x -DNSIDE=160 -l rfg.lab -o rfg.bin rfg.a65
+# write - frames (11 WD bytes + one unit of 4 bytes) and the stream, NTSC and PAL drive code,
+# C64 units for both (genwr.py)
+python3 -I genwr.py ntsc > /dev/null
+x -DNSIDE=160 -l rfwn.lab -o rfwn.bin rfw.a65
+python3 -I genwr.py pal > /dev/null
+x -DNSIDE=160 -l rfw.lab -o rfw.bin rfw.a65
 # format
 x -l rff.lab -o rff.bin rff.a65
 # measuring tool fdc1581-fenster.prg (timing of the drive CPU and the WD177x)
@@ -51,12 +50,15 @@ x -DSLOWREAD=1 -l rfdc1581-slow.lab -o rfdc1581-slow.prg rfdc1581.a65
 python3 -I - <<'P'
 import os
 def lab(f): return {l.split(',')[0].strip(): int(l.split(',')[1], 16) for l in open(f) if l.strip()}
-for b in ('rfg', 'rfgn'):
-    n = os.path.getsize(b + '.bin'); assert 0x300 + n <= 0xbef, (b, hex(0x300 + n))
+for b in ('rfw', 'rfwn'):
     dl = lab(b + '.lab')
-    assert dl['init'] <= 0xb00, (b, hex(dl['init']))
-    assert dl['pokce'] - dl['pokcs'] <= 0x18, 'pokc too long'
+    assert dl['codeend'] <= 0xb00 and dl['init'] == 0xb00, (b, hex(dl['codeend']))
+    assert dl['g3'] + 30 <= 0xba8, (b, 'init runs into the tables')
     assert dl['kcalv'] == 0x303 and dl['kres'] == 0x306, b
+    assert dl['pmt'] >> 8 == (dl['pmt'] + 0x29) >> 8, (b, 'pmh crosses a page')
+    # taken branches in timed code - no page cross (+1 cycle)
+    for a, c in (('pwc', 'pwce'), ('sbn', 'sbn')):
+        assert dl[a] >> 8 == (dl[c] + 3) >> 8, (b, 'page', a)
 dl = lab('rfr5.lab')            # branches in timed code must not cross a page (+1 cycle)
 for a, b in (('pwc', 'pwce'), ('bdec', 'sbe'), ('sdl', 'sdl'), ('sbu', 'sdy'), ('okt', 'tbuf')):
     assert dl[a] >> 8 == (dl[b] + 3) >> 8, ('page', a)
@@ -65,8 +67,9 @@ for f in ('rfdc1581', 'rfdc1581-format'):
     l = lab(f + '.lab')
     assert l['progend'] <= 0x5500, (f, hex(l['progend']))
     if 'pk' in l:
-        for k in ('pk', 'pg0'):
-            assert l[k] >> 8 == (l[k] + 4) >> 8, k
+        assert l['utail'] >> 8 == l['utend'] >> 8, 'utail crosses a page'
+        assert l['pk'] >> 8 == (l['cpkp'] + 1) >> 8, 'pk .. type check crosses a page'
+        assert l['cpkne'] - l['cpkn'] <= l['pst'] - l['cpkp'], 'NTSC unit longer than the room' 
         for t in ('t0', 't1', 't2', 't3'):
             assert l[t] & 0xff == 0, t
     print('%s end %04x' % (f, l['progend']))
