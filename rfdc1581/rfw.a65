@@ -61,7 +61,6 @@ first   = $a7
 vsec    = $a8
 vact    = $a9
 racmd   = $aa
-wcnt    = $ab
 ida     = $ac                   ; read address result (6 bytes, up to $B1)
 nexterr = $b2                   ; check error of the next track (from book)
 fmode   = $b3                   ; format mode (a track was not 1581 formatted)
@@ -607,107 +606,71 @@ r10ok   clc
         rts
 
 ; ---- format the track with write track - filler data ($00), so no control bytes in it; the data
-; follow with write sector. Layout as the 1581 (and VICE) - gap 32 x $4E; per sector 12 x 0,
-; 3 x $F5, $FE, track, side, sector, 2, $F7, 22 x $4E, 12 x 0, 3 x $F5, $FB, 512 data, $F7,
-; 35 x $4E; then $4E up to the index (the WD ends the command there).
+; follow with write sector. Layout as the 1581 (and VICE) - gap 32 x $4E, then per sector the
+; entries of ftab (count, byte), after sector 10 $4E up to the index (the WD ends the command
+; there). One loop, one byte per DRQ; the next byte is worked out after the write (a new entry
+; at most ~50 cycles - less than a byte time, so a late byte catches up).
+; fcnt - bytes left of the entry, tmp - its byte, Y - next entry ($FF - after sector 10)
 ftrack  lda racmd               ; write track ($F8, after a seek $FC - settle)
         sta WDC
         jsr dly
-        ldx #32
-        lda #$4e
-        jsr wrun
-        bcs fsx
-        lda #1
-        sta secn
-fs2     ldx #12
-        lda #0
-        jsr wrun
-        ldx #3
-        lda #$f5
-        jsr wrun
-        lda #$fe
-        jsr wb
-        lda trk
-        jsr wb
         lda head                ; side field - head 1 = 0, head 0 = 1
         eor #1
-        jsr wb
-        lda secn
-        jsr wb
-        lda #2
-        jsr wb
-        lda #$f7
-        jsr wb
-        ldx #22
+        sta tmph
+        lda #1
+        sta secn
+        lda #32                 ; gap before sector 1
+        sta fcnt
         lda #$4e
-        jsr wrun
-        ldx #12
-        lda #0
-        jsr wrun
-        ldx #3
-        lda #$f5
-        jsr wrun
-        lda #$fb
-        jsr wb
-        ldx #0                  ; 512 x filler
-        lda #0
-        jsr wrun
-        ldx #0
-        lda #0
-        jsr wrun
-        lda #$f7
-        jsr wb
-        ldx #35
-        lda #$4e
-        jsr wrun
-        bcs fsx
+        sta tmp
+        ldy #0
+fl0     lda #2                  ; DRQ - write the byte; not busy - done
+fl1     bit WDC
+        bne fl2
+        bit WDC
+        bne fl2
+        lda WDC
+        lsr
+        bcs fl0
+        bcc fsx
+fl2     lda tmp
+        sta WDD
+        dec fcnt
+        bne fl0
+        cpy #ftabe-ftab         ; next entry
+        bcc fl4
+        beq fl3
+        bcs fl0                 ; after sector 10 - $4E up to the index (fcnt 0 - 256 more)
+fl3     ldy #0                  ; sector done
         inc secn
         lda secn
         cmp #11
-        bne fs2
-fs5     lda #$4e                ; up to the index
-        jsr wb
-        bcc fs5
+        bcc fl4
+        ldy #$ff
+        bne fl0                 ; (fcnt 0 - 256 more of the last byte, $4E)
+fl4     lda ftab+1,y
+        ldx ftab,y              ; count (0 = 256), $FF - one byte from the zero page
+        cpx #$ff
+        bne fl5
+        tax
+        lda $00,x
+        ldx #1
+fl5     sta tmp
+        stx fcnt
+        iny
+        iny
+        jmp fl0
 fsx     lda WDC
         and #$44                ; WP, lost data
         ora st
         sta st
         rts
-
-; ---- X times byte A to the WD (carry set = command ended)
-wrun    stx wcnt
-        tax
-wr0     lda #2
-wr1     bit WDC
-        bne wr3
-        bit WDC
-        bne wr3
-        lda WDC
-        lsr
-        bcs wr0
-        sec
-        rts
-wr3     stx WDD
-        dec wcnt
-        bne wr0
-        clc
-        rts
-
-; ---- byte A to the WD at the next DRQ; carry set = not busy any more (X changed)
-wb      tax
-wb0f    lda #2
-wb1     bit WDC
-        bne wb2
-        bit WDC
-        bne wb2
-        lda WDC
-        lsr
-        bcs wb0f
-        sec
-        rts
-wb2     stx WDD
-        clc
-        rts
+; one sector - count, byte
+ftab    .byt 12, $00, 3, $f5, 1, $fe                     ; sync, ID mark
+        .byt $ff, trk, $ff, tmph, $ff, secn, 1, 2, 1, $f7 ; track, side, sector, size, CRC
+        .byt 22, $4e, 12, $00, 3, $f5, 1, $fb            ; gap, sync, data mark
+        .byt 0, $00, 0, $00, 1, $f7, 35, $4e             ; 512 x filler, CRC, gap
+ftabe
 
 ; ---- verify - start the read of vsec (status valid after the wait); vpoll - the next one when the
 ; WD is not busy
@@ -843,8 +806,6 @@ g3      txa
         sta pbv
         jmp go
 
-        .dsb OKT - *, 0         ; error here = init has grown into OKT
-        .dsb BUF - *, 0
 ; ---- kcal - started by M-E $0303 before the run - the level of the lines with all of them
 ; released, folded like the samples of a byte (K). The C64 sends with tables that are XORed
 ; with K, so the drive needs no correction. Back to the DOS like fin

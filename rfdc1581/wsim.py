@@ -43,6 +43,7 @@ class Bus:
         return h[k][1], h[k][2]
 bus = Bus()
 
+UNF = os.environ.get('UNF')                 # the disk is not formatted (read address finds nothing)
 LOGW = [float(x) for x in os.environ.get('LOGW', '0 -1').split()]
 IMGD = open(os.environ['IMG'], 'rb').read() if os.environ.get('IMG') else None
 if IMGD is None:
@@ -61,6 +62,7 @@ class WD:
     def __init__(s):
         s.end = 0; s.kind = 'x'; s.track = 0; s.sect = 1; s.dreg = 0; s.ld = 0
         s.disk = {}; s.early = 0; s.lds = []; s.lat = []; s.skew = {}
+        s.fmt = {}; s.wtlat = []; s.wtld = []
     def id_time(s, t, sec):
         sk = s.skew.setdefault((s.track, hd()), rnd.randrange(REV))
         a = (sec - 1) * 38000 + sk
@@ -89,6 +91,16 @@ class WD:
         elif v & 0xf0 == 0x80:                   # read sector (verify - data not read)
             ti = s.id_time(t, s.sect)
             s.end = ti + 2800 + 512 * 64 + 200; s.kind = 'rd'
+        elif v & 0xf0 == 0xf0:                   # write track - from the index to the index
+            sk = s.skew.setdefault((s.track, hd()), rnd.randrange(REV))
+            ix = (sk - 25000) % REV
+            idx = t - (t % REV) + ix
+            while idx < t + 200: idx += REV
+            s.per = rnd.uniform(PMIN, PMAX)
+            s.drqt = t + 30; s.tx = idx; s.first = True; s.pend = True
+            s.wt = bytearray(); s.end = idx + REV; s.kind = 'wt'; s.wtkey = (s.track, hd()); s.wtld0 = 0
+        elif v & 0xf0 == 0xc0 and UNF and not s.fmt.get((s.track, hd())):   # read address, no IDs
+            s.end = t + 6 * REV; s.kind = 'idf'; s.n = 6
         elif v & 0xf0 == 0xc0:                   # read address
             best = min(range(1, 11), key=lambda q: s.id_time(t, q))
             ti = s.id_time(t, best)
@@ -100,7 +112,26 @@ class WD:
             s.track = 0; s.end = t + 6000; s.kind = 'x'
         else:
             s.end = t + 2000; s.kind = 'x'
+    def wtadv(s, t):                            # write track - bytes missed up to t (the WD writes 0)
+        while s.kind == 'wt' and s.pend and s.tx < s.end:
+            dl = s.tx if s.first else s.drqt + LIM
+            if t <= dl: break
+            s.ld = 1; s.wtld0 += 1
+            s.wt.append(0); s.first = False; s.drqt = s.tx; s.tx += s.per
     def finish(s, t):
+        if s.kind == 'wt':
+            s.wtadv(t)
+            if t >= s.end:
+                trk, side = s.wtkey
+                want = bytearray([0x4e] * 32)
+                for q in range(1, 11):
+                    want += bytes([0] * 12 + [0xf5] * 3 + [0xfe, trk, side, q, 2, 0xf7] + [0x4e] * 22 + [0] * 12
+                                  + [0xf5] * 3 + [0xfb] + [0] * 512 + [0xf7] + [0x4e] * 35)
+                ok = bytes(s.wt[:len(want)]) == bytes(want) and not s.wtld0
+                s.fmt[s.wtkey] = ok
+                if not ok: s.wtld.append((s.wtkey, s.wtld0))
+                s.kind = 'x'
+            return
         if s.kind == 'wr' and t >= s.end:
             if s.n < 512: s.ld = 1
             s.disk[s.key] = bytes(s.buf)
@@ -109,6 +140,8 @@ class WD:
     def rstat(s, t):
         s.finish(t)
         b = 1 if t < s.end else 0
+        if s.kind == 'wt' and s.pend and t >= s.drqt and t < s.end: b |= 2
+        if s.kind == 'idf' and t >= s.end: b |= 0x10
         if s.kind == 'wr' and s.n < 512 and t >= s.drq[s.n]:
             if t > s.dlim[s.n]:
                 s.ld = 1                         # missed - the WD writes 0 and goes on
@@ -118,6 +151,14 @@ class WD:
         return b | (4 if s.ld else 0)
     def wdata(s, t, v):
         s.dreg = v
+        if s.kind == 'wt':
+            s.wtadv(t)
+            if t >= s.end: return
+            if t < s.drqt: s.early += 1; return
+            if not s.first: s.wtlat.append(t - s.drqt)
+            s.wt.append(v); s.first = False
+            s.drqt = s.tx; s.tx += s.per * (2 if v == 0xf7 else 1)
+            return
         if s.kind != 'wr' or t >= s.end: return
         while s.n < 512 and t > s.dlim[s.n]:
             s.ld = 1; s.n += 1
@@ -364,4 +405,8 @@ if os.environ.get('SOFF'):
     for i in sorted(off):
         v = off[i]; print('S%-2d  min %.1f  max %.1f' % (i, min(v), max(v)))
 print('C64 unit entries (stream unit, drive in) %s, odd %s' % (ENT, ODD))
+if UNF:
+    print('format - tracks %d, bad %s, write track latency max %.1f (limit %d)' % (len(wd.fmt), wd.wtld[:6],
+          max(wd.wtlat) if wd.wtlat else 0, LIM))
+    if wd.wtld or not wd.fmt: ok = False
 print('RESULT', 'OK' if ok and not wd.lds and not wd.early else 'FAIL')
