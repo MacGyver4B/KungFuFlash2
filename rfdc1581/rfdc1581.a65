@@ -397,11 +397,21 @@ cm4     jsr dreset
         sta src
         lda #>rdrv
         sta src+1
+        lda #<rdrv2
+        sta dve
+        lda #>rdrv2
+        sta dve+1
+        lda #$03
+        jsr upload
+        lda #<rdrv2             ; second part - $1F00 behind the ring
+        sta src
+        lda #>rdrv2
+        sta src+1
         lda #<rdrvend
         sta dve
         lda #>rdrvend
         sta dve+1
-        lda #$03
+        lda #$1f
         jsr upload
         jsr rdrun
         jsr showres
@@ -1112,8 +1122,6 @@ rw1     dex
         sta side
 sl      jsr recv
         jsr check
-        lda HT+41               ; repeat follows - this one is dropped
-        bmi sl
         jsr store
         inc $d020
         inc side
@@ -1143,16 +1151,24 @@ sl      jsr recv
         jsr CLOSE               ; blocks until the drive is back in the DOS
         jmp tstop
 
-; ---- receive a side - 10 x (512 bytes to DBUF + i * 512, header to HT + 4 * i), tail to HT + 40.
-; Units of 4 bytes - alone (CLK low = ready, FLAG, CLK released, DATA high = time mark) or in a
-; stream - after the last pair DATA low = one more unit follows, at once in the same time (no
-; new time mark), or - when wstep turns the page (data unit 63, 127, the header) - after the next
+; ---- receive a side - per sector a header ($A5, side, flags, $5A - flags bit 7 empty, bits 6-4
+; WD status, bits 3-0 sector) to HT + 4 * (sector - 1), then - unless empty - 512 bytes to
+; DBUF + (sector - 1) * 512; the sectors in any order; then the tail ($3C, side, sum, $C3) to
+; HT + 40. Units of 4 bytes - alone (CLK low = ready, FLAG, CLK released, DATA high = time mark)
+; or in a stream - after the last pair DATA low = one more unit follows, at once in the same
+; time, or - when wstep turns the page (after a header, data page 1, page 2) - after the next
 ; time mark. DATA high = end, the next unit comes alone again.
-recv    lda #>DBUF
-        jsr setdb
+recv    ldx #43                 ; headers and tail - clear
         lda #0
-        sta ws
-        ldy #0
+rv0     sta HT,x
+        dex
+        bpl rv0
+        sta wst
+        sta wdone
+        sta werr
+        lda #>HL
+        jsr setdb
+        ldy #<HL
 rp      lda $dc0d               ; FLAG off
         lda #$17                ; CLK low - ready
         sta PA2
@@ -1178,55 +1194,88 @@ uwrap   jsr wstep
 uend    tay
         bne ue1
         jsr wstep
-        lda ws
-        cmp #31
-        beq ue2
+        lda wdone
+        bne ue2
 ue1     jmp rp
 ue2     lda #REL
         sta PA2
         rts
 
-; next page - from the tables per step (ws) - data page 2 of the sector, header, next sector...
-; A received header (or the tail) is copied from HL to HT.
-wstep   ldx ws
-        inc ws
-        lda wpg,x
+; page turned - wst 0 - a header or the tail is at HL, 1 - data page 1 done, 2 - page 2 done.
+; The drive waits this long before the next time mark (rfr5.a65 sdy) - keep the cycles.
+wstep   lda wst
+        beq wh
+        cmp #1
+        beq wa
+        lda #>HL                ; page 2 done - a header or the tail next
         sta db0+2
         sta db1+2
         sta db2+2
         sta db3+2
-        ldy wy,x
-        lda wc,x
-        bmi ws9
+        ldy #<HL
+        lda #0
+        sta wst
+        rts
+wa      inc db0+2               ; page 1 done
+        inc db1+2
+        inc db2+2
+        inc db3+2
+        ldy #0
+        lda #2
+        sta wst
+        rts
+wh      lda HL
+        cmp #$a5
+        bne wt
+        lda HL+2                ; sector 1..10
+        and #$0f
+        beq wbad
+        cmp #11
+        bcs wbad
         tax
+        asl
+        asl
+        tay
         lda HL
-        sta HT,x
+        sta HT-4,y
         lda HL+1
-        sta HT+1,x
+        sta HT-3,y
         lda HL+2
-        sta HT+2,x
+        sta HT-2,y
         lda HL+3
-        sta HT+3,x
-ws9     rts
-; step 3i - after page 1 of sector i, 3i+1 - after page 2 (header next), 3i+2 - after the header
-wpg     .byt >(DBUF+1*256), >HL, >(DBUF+2*256), >(DBUF+3*256), >HL, >(DBUF+4*256)
-        .byt >(DBUF+5*256), >HL, >(DBUF+6*256), >(DBUF+7*256), >HL, >(DBUF+8*256)
-        .byt >(DBUF+9*256), >HL, >(DBUF+10*256), >(DBUF+11*256), >HL, >(DBUF+12*256)
-        .byt >(DBUF+13*256), >HL, >(DBUF+14*256), >(DBUF+15*256), >HL, >(DBUF+16*256)
-        .byt >(DBUF+17*256), >HL, >(DBUF+18*256), >(DBUF+19*256), >HL, >HL
-        .byt >HL
-wy      .byt 0, <HL, 0, 0, <HL, 0
-        .byt 0, <HL, 0, 0, <HL, 0
-        .byt 0, <HL, 0, 0, <HL, 0
-        .byt 0, <HL, 0, 0, <HL, 0
-        .byt 0, <HL, 0, 0, <HL, <HL
-        .byt 0
-wc      .byt $ff, $ff, 0, $ff, $ff, 4
-        .byt $ff, $ff, 8, $ff, $ff, 12
-        .byt $ff, $ff, 16, $ff, $ff, 20
-        .byt $ff, $ff, 24, $ff, $ff, 28
-        .byt $ff, $ff, 32, $ff, $ff, 36
-        .byt 40
+        sta HT-1,y
+        lda HL+2
+        bmi wemp
+        lda pgt-1,x             ; data follows - its pages
+        sta db0+2
+        sta db1+2
+        sta db2+2
+        sta db3+2
+        ldy #0
+        lda #1
+        sta wst
+        rts
+wemp    ldy #<HL                ; header alone - the next one lands at HL again
+        rts
+wt      cmp #$3c
+        bne wbad
+        lda HL+1
+        sta HT+41
+        lda HL+2
+        sta HT+42
+        lda #$3c
+        sta HT+40
+        lda HL+3
+        sta HT+43
+        lda #1
+        sta wdone
+        rts
+wbad    lda #1                  ; neither - out of step, the side is bad
+        sta werr
+        ldy #<HL
+        rts
+pgt     .byt >(DBUF+0*512), >(DBUF+1*512), >(DBUF+2*512), >(DBUF+3*512), >(DBUF+4*512)
+        .byt >(DBUF+5*512), >(DBUF+6*512), >(DBUF+7*512), >(DBUF+8*512), >(DBUF+9*512)
 
 setdb   sta db0+2
         sta db1+2
@@ -1234,10 +1283,21 @@ setdb   sta db0+2
         sta db3+2
         rts
 
-; ---- headers ($A5, side, $5A), tail markers, checksum (xor over the 5120 bytes and the 10
-; headers) -> ckerr ($01 = wrong)
+; ---- tail ($3C, side, $C3), all 10 headers ($A5, side, $5A), sum (xor of the headers and the
+; data of the sectors that are not empty) -> ckerr ($01 = wrong)
 check   lda #0
         sta ckerr
+        lda werr
+        bne chx
+        lda HT+40
+        cmp #$3c
+        bne chx
+        lda HT+41
+        cmp side
+        bne chx
+        lda HT+43
+        cmp #$c3
+        bne chx
         ldx #0
 chh     lda HT,x
         cmp #$a5
@@ -1254,29 +1314,72 @@ chh     lda HT,x
         inx
         cpx #40
         bne chh
-        lda HT+40
-        cmp #$3c
-        bne chx
-        lda HT+43
-        cmp #$c3
-        bne chx
         jmp chok
 chx     jmp ck9
-chok
-cks     = n                     ; sum and page of the checksum loop
-ckp     = n+1
-#include "ckl.inc"
+chok    lda #0
         ldx #39
 chs     eor HT,x
         dex
         bpl chs
+        sta cks
+        ldx #0                  ; sectors with data
+chd     stx cki
+        txa
+        asl
+        asl
+        tay
+        lda HT+2,y
+        bmi chn
+        txa
+        asl
+        adc #>DBUF
+        pha
+        jsr xpage
+        pla
+        clc
+        adc #1
+        jsr xpage
+chn     ldx cki
+        inx
+        cpx #10
+        bne chd
+        lda cks
         cmp HT+42
         beq ck8
 ck9     lda #1
         sta ckerr
-        lda #0                  ; wrong tail - no repeat
-        sta HT+41
 ck8     rts
+; cks ^= the page A (xor of 256 bytes)
+xpage   sta xe0+2
+        sta xe1+2
+        sta xe2+2
+        sta xe3+2
+        sta xe4+2
+        sta xe5+2
+        sta xe6+2
+        sta xe7+2
+        ldy #0
+        lda cks
+xl      
+xe0     eor $ff00,y
+xe1     eor $ff01,y
+xe2     eor $ff02,y
+xe3     eor $ff03,y
+xe4     eor $ff04,y
+xe5     eor $ff05,y
+xe6     eor $ff06,y
+xe7     eor $ff07,y
+        tax
+        tya
+        clc
+        adc #8
+        tay
+        txa
+        bcc xl
+        sta cks
+        rts
+cks     .byt 0
+cki     .byt 0
 
 ; ---- store the 10 sectors (in disk order) at their places in the REU, error table, res
 store   lda #0
@@ -1327,13 +1430,27 @@ st2     asl                     ; (n-1) * 2 pages
         lda pp+1
         adc #0
         sta pp+1
-        lda #0                  ; DBUF + i * 512 -> REU pp * 256
+        lda #0                  ; DBUF + i * 512 -> REU pp * 256 (empty - 512 x 0)
         sta REU+2
         lda i
         asl
         adc #>DBUF
         sta REU+3
         lda #0
+        sta REU+$0a
+        lda i
+        asl
+        asl
+        tax
+        lda HT+2,x
+        bpl stf
+        lda #<zb
+        sta REU+2
+        lda #>zb
+        sta REU+3
+        lda #$80                ; fixed C64 address
+        sta REU+$0a
+stf     lda #0
         sta REU+4
         lda pp
         sta REU+5
@@ -1343,10 +1460,10 @@ st2     asl                     ; (n-1) * 2 pages
         sta REU+7
         lda #>512
         sta REU+8
-        lda #0
-        sta REU+$0a
         lda #$90
         sta REU+1
+        lda #0
+        sta REU+$0a
         jsr hstat               ; error code of the sector - RNF 2 (20), CRC or lost data 5 (23)
         ldx side
         ora res,x
@@ -2225,7 +2342,10 @@ bad     .byt 0
 part    .byt 0
 mx      .byt 0
 lastp   .byt 0
-ws      .byt 0                  ; page step of recv (wstep)
+wst     .byt 0                  ; recv - what lands next (wstep)
+wdone   .byt 0
+werr    .byt 0
+zb      .byt 0                  ; a zero (REU fill)
 ckerr   .byt 0
 i       .byt 0
 pp      .word 0
@@ -2247,9 +2367,13 @@ fdrvend
 #include "txtab.inc"
 rdrv
 #ifdef SLOWREAD
-        .bin 0, 0, "rfr4s.bin"
+        .bin 0, $e00, "rfr5s.bin"
+rdrv2
+        .bin $e00, 0, "rfr5s.bin"
 #else
-        .bin 0, 0, "rfr4.bin"
+        .bin 0, $e00, "rfr5.bin"
+rdrv2
+        .bin $e00, 0, "rfr5.bin"
 #endif
 rdrvend
 wdrv

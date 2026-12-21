@@ -1,0 +1,1179 @@
+; rfr5.a65 - RFDC1581 read, drive side ($0300). Reading and sending interleaved, sides one after
+; the other without a stop, sectors in any order, empty sectors without data.
+; Reading - per side the sectors in the order they come under the head (the next one not read
+; yet), each into a free slot of the ring. A sector - byte 0 in a plain loop, 46 frames of 11
+; bytes (frm, genrd.py - each frame also sends one unit of 4 bytes if the C64 is ready and the
+; send limit gl allows it), the last 5 bytes in a plain loop. After the last sector of a side
+; the next one at once (head / step), the units of the side before go on meanwhile.
+; Ring $1000-$1E1B - 7 slots of 516 bytes - header ($A5, side, flags, $5A - flags = bit 7 empty,
+; bits 6-4 WD status bits 4-2, bits 3-0 sector) then 512 data bytes; an empty sector (all 0, or
+; read with an error at last) is the header alone. The send pointer runs through the slots in
+; ring order - up to a stop (end of an empty sector, ring end, end of a side - tail unit $3C,
+; side, xor sum of the side, $C3) the frames may send on their own (gl).
+; Bus - a unit = 16 pairs. Alone (frames, the first of a stream) - C64 ready (CLK low), burst
+; (FLAG), DATA low, DATA high = time mark, pairs, DATA high = end. In a stream DATA low after a
+; unit = one more follows in the same time; where the C64 turns a page (after a header, after
+; data page 1 and 2) DATA stays low until it is ready and goes high = new time mark.
+PB      = $4001
+CIAPA   = $4000
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+TBLO    = $4006
+TBHI    = $4007
+SDR     = $400c
+ICR     = $400d
+CRA     = $400e
+CRB     = $400f
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+T0      = $0c00
+T1      = $0d00
+T2      = $0e00
+T3      = $0f00
+FS      = $20
+LT      = 7
+RING    = $1000
+SLOT    = 516
+NSLOT   = 7
+RINGE   = RING + NSLOT * SLOT   ; $1E1C
+FRAC    = 97                    ; unit period 213 C64 cycles = 432.378 drive cycles (PAL) - .378 * 256
+MAXT    = 3                     ; reads of a sector with a CRC / RNF error
+TH      = 5                     ; read a sector only with at most TH chunks waiting
+#ifndef NSIDE
+#define NSIDE 160
+#endif
+#ifdef SLOWREAD
+SLOWI   = 1                     ; test build - every sector in the plain loop (no units meanwhile)
+#else
+SLOWI   = 0
+#endif
+; variables behind the ring (not uploaded)
+cel     = $1e20
+ceh     = $1e27
+emp     = $1e2e
+tailf   = $1e35
+tsd     = $1e3c
+qh      = $1e43
+used    = $1e44
+rslot   = $1e45
+lastq   = $1e46
+pend    = $1e47
+fsec    = $1e48
+fstat   = $1e49
+m       = $1e4a
+dist    = $1e4b
+mode    = $1e4c
+nleft   = $1e4d
+stat    = $1e4e
+side    = $1e4f
+trk     = $1e50
+head    = $1e51
+curtrk  = $1e52
+ocra    = $1e53
+ocrb    = $1e54
+oddrb   = $1e55
+atl     = $1ea6               ; adv may send a tail
+skip    = $1ea7               ; sectors let pass (ring full)
+dl      = $1ea8               ; +1 deadline
+lderr   = $1e56
+tmpl    = $1e57
+tmph    = $1e58
+trf     = $1e59
+tela    = $1e5b
+dn      = $1e5d
+tries   = $1e68
+slw     = $1e73
+zs      = $1e7e
+idb     = $1e9e
+okt     = $1ec0               ; send limit of the frames - okt[0] = 0, else $ff (built at start)
+tbuf    = $1eb0               ; tail unit (4-aligned)
+rp      = $a0                   ; +1 read pointer of the frames
+rpo     = $a2                   ; +1 the frame before (byte 10 is written one frame later)
+snl     = $a4                   ; send pointer (the unit)
+snh     = $a5
+sum     = $a6                   ; xor of the units of the side sent so far
+sumn    = $a7
+msk     = $a8
+rdy     = $a9
+tmp15   = $aa
+st0     = $ab                   ; the 4 bytes of the unit (frames)
+st1     = $ac
+st2     = $ad
+st3     = $ae
+gl      = $af                   ; units the frames may still send (<= 63)
+rem     = $b0                   ; +1 units still to send in this stream
+zf      = $b2                   ; rem after this unit (0 - last)
+cs      = $b3                   ; units up to the next start bit
+ph      = $b4                   ; which start bit comes next (0 - after a header, 1 - data page 1, 2 - 2)
+fr      = $b5                   ; fraction of the unit period
+fcf     = $b6                   ; one cycle more in this period
+fcnt    = $b7
+tp      = $b8                   ; +1 temporary pointer
+tq      = $ba                   ; slot index (temporary)
+bud     = $bb                   ; +1 units allowed in sendsome
+fl      = $bd                   ; +1 units up to the stop (frontier)
+cur     = $bf                   ; sector being read
+
+        * = $0300
+start   sei
+        ldx #$1f
+sz      lda $a0,x
+        sta zs,x
+        dex
+        bpl sz
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldx #0                  ; pair tables from ENC
+mt      lda ENC,x
+        asl
+        and #$0a
+        ora #FS
+        sta T0,x
+        lda ENC,x
+        and #$0a
+        ora #FS
+        sta T1,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T2,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T3,x
+        inx
+        bne mt
+        ldx #zs-$1e20-1         ; variables behind the ring up to zs - all 0 (pend, tailf ...)
+        lda #0
+cv0     sta $1e20,x
+        dex
+        bpl cv0
+        ldx #63                 ; send limit table, tail unit
+ok1     lda #$ff
+        sta okt,x
+        dex
+        bne ok1
+        lda #0
+        sta okt
+        lda #$3c
+        sta tbuf
+        lda #$c3
+        sta tbuf+3
+        lda CRA
+        sta ocra
+        lda CRB
+        sta ocrb
+        lda DDRB
+        sta oddrb
+        ora #FS
+        sta DDRB
+        lda #FS
+        sta PB
+        lda #LT
+        sta TALO
+        lda #0
+        sta TAHI
+        lda #$ff                ; timer B counts the underflows of A - one tick every 8 cycles
+        sta TBLO
+        sta TBHI
+        lda #$51
+        sta CRA
+        sta CRB
+        lda #$ff
+        sta SDR
+        lda CIAPA
+        and #$fb                ; motor on
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+        lda #0                  ; (side, trk, queue - 0 from the clearing above)
+        sta sum
+        sta gl
+        lda #1
+        sta head
+        lda #$ff
+        sta curtrk
+        lda #<RING
+        sta snl
+        lda #>RING
+        sta snh
+        lda #1
+        sta atl
+
+; ---- one side
+nside   ldx #9
+        lda #0
+ns0     sta dn+1,x
+        sta tries+1,x
+        dex
+        bpl ns0
+        lda #SLOWI
+        ldx #9
+ns9     sta slw+1,x
+        dex
+        bpl ns9
+        lda #10
+        sta nleft
+        lda trk                 ; seek if needed - units meanwhile
+        cmp curtrk
+        beq ns2
+        sta WDD
+        sta curtrk
+        lda #$19
+        sta WDC
+        jsr dly
+ns1     lda #8
+        sta bud
+        lda #0
+        sta bud+1
+        jsr sendsome
+        lda WDC
+        lsr
+        bcs ns1
+ns2     lda CIAPA               ; head - PA bit 0 = 0 - head 1
+        and #$fe
+        ldx head
+        bne nh1
+        ora #$01
+nh1     sta CIAPA
+
+; ---- position unknown - next ID; budget counts from its end
+find    jsr rdid
+        jsr tref
+        lda #0
+        sta mode
+        jmp sel
+
+; ---- next sector - the next one not read yet after m (in disk order); its deadline dl (timer
+; ticks since tref, data start less margin). No free slot - send up to the deadline; still none -
+; let it pass, the next one (no Read Address - the timer keeps the place; after 10 such a new one)
+sel     lda #0
+        sta skip
+        ldx m
+        jsr nxt
+        bcc sl0
+        jmp sdone               ; (none - the side is complete)
+sl0     lda #<154               ; deadline = latest read command - its ID ~2800 cycles before
+        ldy #>154               ; the data, 1200 margin. 1 sector on - after the end of a sector
+        ldx mode                ; data ~5200 later (1232 cycles), after an ID ~40300 (36300);
+        bne sl7                 ; + 4680 ticks (37440 cycles) per further sector. Sectors are
+        lda #<4537              ; 19 ms apart (38000 cycles, measured - Replica and VICE),
+        ldy #>4537              ; 10 -> 1 longer (index gap)
+sl7     sta dl
+        sty dl+1
+        ldx dist
+        dex
+        beq sla
+        jsr dladd
+sla     lda used                ; read it? only with at most TH chunks waiting (pend - the
+        clc                     ; sector just read, not in the queue yet) - the bus is slower
+        adc pend                ; than the disk; reading on into a full ring would leave the
+        cmp #TH+1               ; last sectors of a side for later revolutions
+        bcc sl6
+        jsr final               ; no - send up to the deadline
+        jsr sendto
+        lda used
+        cmp #TH+1
+        bcc slr                 ; few enough now - read it
+        inc skip                ; let it pass - the next one
+        lda skip
+        cmp #10
+        bcc slb
+        jmp find
+slb     ldx cur
+        jsr nxt
+        ldx dist
+        jsr dladd
+        jmp sla
+dladd   lda dl                  ; dl += X * 4680 ticks (37440 cycles per sector)
+        clc
+        adc #<4680
+        sta dl
+        lda dl+1
+        adc #>4680
+        sta dl+1
+        dex
+        bne dladd
+        rts
+slr     lda cur                 ; read command (its ID comes after the deadline)
+        sta WDS
+        lda #$80
+        sta WDC
+        jmp sld
+sl6     lda cur                 ; read command now (before the empty test of the sector before)
+        sta WDS
+        lda #$80
+        sta WDC
+        jsr final
+sld     lda dl                  ; command given - send up to 1600 cycles before the data
+        clc
+        adc #<300
+        sta dl
+        lda dl+1
+        adc #>300
+        sta dl+1
+        jsr sendto
+sl9     lda #0                  ; send limit for the frames (no tail now - no time)
+        sta atl
+        jsr adv
+        inc atl
+        jsr rsec
+        sta stat
+        lda cur
+        sta m
+        jsr tref                ; end of the sector - the next budget counts from here
+        lda #1
+        sta mode
+        ldx cur
+        lda stat
+        beq sk1                 ; ok - final
+        inc tries,x
+        and #$04                ; Lost Data - again in the plain loop
+        beq sk0
+        lda #1
+        sta slw,x
+sk0     lda tries,x
+        cmp #MAXT
+        bcs sk1
+        lda #0                  ; not final - the slot stays free
+        sta pend
+        jmp sel
+sk1     lda #1                  ; final - the slot is finished after the next read command
+        sta dn,x
+        sta pend
+        dec nleft
+        jmp sel
+
+; ---- the next sector not read yet after sector X -> cur, dist (1..10); C = 1 - none
+nxt     stx tmpl
+        ldy #10
+nx1     inx
+        cpx #11
+        bcc nx2
+        ldx #1
+nx2     lda dn,x
+        beq nx3
+        dey
+        bne nx1
+        sec
+        rts
+nx3     stx cur
+        txa
+        sec
+        sbc tmpl
+        beq nx4
+        bcs nx5
+nx4     adc #10
+nx5     sta dist
+        clc
+        rts
+
+; ---- send until the deadline dl (ticks since tref) - units while the C64 is ready and there are
+; any, else wait
+sendto  jsr tnow
+        lda dl
+        sec
+        sbc tela
+        sta bud
+        lda dl+1
+        sbc tela+1
+        bcc st9                 ; deadline passed
+        lsr                     ; / 64 - 512 cycles per unit (433 + start bits, with room)
+        ror bud
+        lsr
+        ror bud
+        lsr
+        ror bud
+        lsr
+        ror bud
+        lsr
+        ror bud
+        lsr
+        ror bud
+        sta bud+1
+        ora bud
+        beq st9                 ; less than one unit
+        jsr sendsome
+        jmp sendto
+st9     rts
+
+; ---- side complete - tail after its last chunk, next side
+sdone   jsr final
+        ldx lastq
+        lda side
+        sta tsd,x
+        lda #$80
+        sta tailf,x
+        jsr adv
+        inc side
+        lda side
+        cmp #NSIDE
+        beq drain
+        lda head
+        beq nt1
+        lda #0
+        sta head
+        jmp nside
+nt1     lda #1
+        sta head
+        inc trk
+        jmp nside
+drain   jsr adv                 ; everything out
+        lda used
+        bne dr1
+        jmp fin
+dr1     jsr wrdy
+        lda fl
+        ora fl+1
+        beq drain
+        lda fl
+        sta rem
+        lda fl+1
+        sta rem+1
+        jsr strm
+        jmp drain
+
+; ---- finish the sector of slot rslot (pend) - empty test, header, into the queue
+final   lda pend
+        bne fi0
+        rts
+fi0     lda #0
+        sta pend
+        ldx rslot
+        lda bl,x
+        sta tp
+        lda bh,x
+        sta tp+1
+        lda fsec
+        sta tq
+        lda fstat
+        bne fi4                 ; error - header alone
+        lda tp                  ; data at +4 - all 0? (8 runs of 64 bytes, ~2600 cycles)
+        clc
+        adc #4
+        sta rpo
+        lda tp+1
+        adc #0
+        sta rpo+1
+        ldy #0                  ; ec0..ec7 = data + 64 * k
+fip     lda rpo
+        sta ec0+1,y
+        lda rpo+1
+        sta ec0+2,y
+        lda rpo
+        clc
+        adc #64
+        sta rpo
+        bcc fiq
+        inc rpo+1
+fiq     iny
+        iny
+        iny
+        cpy #24
+        bne fip
+        ldx #63
+        lda #0
+fi1
+ec0     ora $ffff,x
+ec1     ora $ffff,x
+ec2     ora $ffff,x
+ec3     ora $ffff,x
+ec4     ora $ffff,x
+ec5     ora $ffff,x
+ec6     ora $ffff,x
+ec7     ora $ffff,x
+        bne fi3
+        dex
+        bpl fi1
+        bmi fi4
+fi3     lda #0
+        beq fi5
+fi4     lda #$80                ; empty
+fi5     sta tmpl
+        lda fstat
+        asl
+        asl
+        and #$70
+        ora tmpl
+        ora tq
+        ldy #2
+        sta (tp),y
+        dey
+        lda side
+        sta (tp),y
+        dey
+        lda #$a5
+        sta (tp),y
+        ldy #3
+        lda #$5a
+        sta (tp),y
+        ldx rslot               ; chunk end
+        lda tmpl
+        bmi fi6
+        lda tp
+        clc
+        adc #<SLOT
+        sta cel,x
+        lda tp+1
+        adc #>SLOT
+        sta ceh,x
+        jmp fi7
+fi6     lda tp
+        clc
+        adc #4
+        sta cel,x
+        lda tp+1
+        adc #0
+        sta ceh,x
+fi7     lda tmpl
+        sta emp,x
+        lda #0
+        sta tailf,x
+        stx lastq
+        inx
+        cpx #NSLOT
+        bcc fi8
+        ldx #0
+fi8     stx rslot
+        inc used
+        rts
+
+; ---- read sector cur into slot rslot (command given) -> A = status (WD $1c bits, Lost Data)
+rsec    lda #0
+        sta lderr
+        lda cur
+        sta fsec
+        ldx rslot
+        lda bl,x                ; data at slot + 4
+        clc
+        adc #4
+        sta tp
+        lda bh,x
+        adc #0
+        sta tp+1
+        ldx cur
+        lda slw,x
+        beq pf
+        jmp slrd
+pf      lda tp                  ; rp = data + 1, rpo = data - 10 (the first frame writes byte 0
+        clc                     ; from tmp15 to data + 0)
+        adc #1
+        sta rp
+        lda tp+1
+        adc #0
+        sta rp+1
+        lda tp
+        sec
+        sbc #10
+        sta rpo
+        lda tp+1
+        sbc #0
+        sta rpo+1
+        lda #46
+        sta fcnt
+pf1     lda WDC                 ; byte 0 - any time
+        lsr
+        bcc perr
+        lsr
+        bcc pf1
+        lda WDD
+        sta tmp15
+        jmp pwc
+perr    jmp send0
+
+; ---- frames - the next DRQ is seen by one of 8 checks 8 cycles apart, the frame starts 6..14
+; cycles after it (genrd.py); none of them - outside the window, Lost Data assumed
+pwc     lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        lda WDC
+        and #$02
+        bne frm
+        jmp pmiss
+pwce
+#include "frm.inc"
+fend    ldy #10                 ; byte 10 of the last frame, then bytes 507..511
+        lda tmp15
+        sta (rpo),y
+        ldy #0
+fe1     lda WDC
+        lsr
+        bcc fe9
+        lsr
+        bcc fe1
+        lda WDD
+        sta (rp),y
+        iny
+        cpy #5
+        bne fe1
+fe2     lda WDC                 ; CRC bytes
+        lsr
+        bcs fe2
+fe9     jmp send0
+pmiss   lda #$04                ; no DRQ in the window - Lost Data, read on to the end
+        sta lderr
+pm1     lda WDC
+        lsr
+        bcc send0
+        lsr
+        bcc pm1
+        lda WDD
+        jmp pm1
+
+; ---- plain read - the sector into its slot, no units during the sector
+slrd    ldx #2                  ; two pages (tp - data of the slot)
+        ldy #0
+sl11    lda WDC
+        lsr
+        bcc send0               ; not busy any more - error
+        lsr
+        bcc sl11                ; no DRQ yet
+        lda WDD
+        sta (tp),y
+        iny
+        bne sl11
+        inc tp+1
+        dex
+        bne sl11
+sl12    lda WDC                 ; CRC bytes
+        lsr
+        bcs sl12
+send0   lda WDC
+        and #$1c
+        ora lderr
+        sta fstat
+        rts
+
+retire  inc qh
+        lda qh
+        cmp #NSLOT
+        bcc rt1
+        lda #0
+        sta qh
+rt1     dec used
+        rts
+
+; ---- send up to bud units (if the C64 is ready), stops in between
+sendsome
+        jsr adv
+        lda fl
+        ora fl+1
+        beq ss9
+        lda bud
+        ora bud+1
+        beq ss9
+        lda PB
+        and #$04
+        beq ss9
+        lda fl                  ; rem = min(fl, bud)
+        cmp bud
+        lda fl+1
+        sbc bud+1
+        bcc ss1
+        lda bud
+        sta rem
+        lda bud+1
+        sta rem+1
+        jmp ss2
+ss1     lda fl
+        sta rem
+        lda fl+1
+        sta rem+1
+ss2     lda bud                 ; bud -= rem
+        sec
+        sbc rem
+        sta bud
+        lda bud+1
+        sbc rem+1
+        sta bud+1
+        jsr strm
+        jmp sendsome
+ss9     rts
+
+wrdy    lda PB                  ; wait until the C64 is ready
+        and #$04
+        beq wrdy
+        rts
+
+; ---- time - tref - timer B now as reference, tnow - tela = ticks (8 cycles) since then
+tref    jsr tbrd
+        sta trf
+        stx trf+1
+        rts
+tnow    jsr tbrd
+        sta tela
+        stx tela+1
+        lda trf
+        sec
+        sbc tela
+        sta tela
+        lda trf+1
+        sbc tela+1
+        sta tela+1
+        rts
+tbrd    ldx TBHI                ; A = low, X = high (high read twice)
+        lda TBLO
+        cpx TBHI
+        bne tbrd
+        rts
+
+fin     lda CIAPA
+        and #$bf
+        sta CIAPA
+        lda #$00
+        sta PB
+        lda ocra
+        and #$ef
+        sta CRA
+        lda ocrb
+        and #$ef
+        sta CRB
+        lda #6
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        ldx #$1f
+fz      lda zs,x
+        sta $a0,x
+        dex
+        bpl fz
+        lda #$00
+        sta PB
+        cli
+        rts
+
+rdid    lda #$c0
+        sta WDC
+        jsr dly
+        ldy #0
+ri1     lda WDC
+        lsr
+        bcc ri2
+        lsr
+        bcc ri1
+        lda WDD
+        sta idb,y
+        iny
+        bne ri1
+ri2     lda WDC
+        and #$18
+        bne rdid
+        lda idb+2
+        sta m
+        rts
+
+dly     ldx #8
+dl1     dex
+        bne dl1
+        rts
+wdcmd   sta WDC
+        jsr dly
+wc1     lda WDC
+        lsr
+        bcs wc1
+        rts
+
+; ---- stream - rem (>= 1) units from (snl) on, the C64 is ready. strm - the pointer is in the
+; oldest slot (start bits from its place in the chunk), strm0 - cs set by the caller
+strm    ldx qh                  ; u = (pointer - slot) / 4
+        lda snl
+        sec
+        sbc bl,x
+        sta tmpl
+        lda snh
+        sbc bh,x
+        lsr
+        ror tmpl
+        lsr
+        ror tmpl
+        lda tmpl
+        ldx #0                  ; u = 0 header, 1..64 page 1, 65..128 page 2
+        cmp #1
+        bcc st3l
+        inx
+        cmp #65
+        bcc st3l
+        inx
+st3l    stx ph
+        lda sbu,x               ; cs = (unit of the start bit) + 1 - u
+        sec
+        sbc tmpl
+        sta cs
+strm0   lda #$51                ; t = 0 - burst (FLAG), DATA low, DATA high = time mark at t = 81
+        sta CRA                 ; (CRA tl - 76, SDR tl - 70, DATA low tl - 64)
+        lda #$ff
+        sta SDR
+        lda #FS+$02
+        sta PB
+        ldx #11                 ; 54 + 2 cycles
+sdl     dex
+        bne sdl
+        nop
+        lda #FS
+        sta PB                  ; t = 81 - time mark
+        nop
+        nop
+        jmp body8               ; t = 89 - unit start + 8
+
+; ---- one unit, 432 or 433 cycles (fr) - r = 0 the unit start; pair i at r = 40 + p(i), the C64
+; samples it r + 4.7 .. r + 18.9 after (rfdc1581.a65 recv). The continuation of the unit
+; before - DATA low at r = 7.
+body    nop                     ;   0
+        lda #FS+$02             ;   2
+        sta PB                  ;   4  write r = 7
+body8   ldy #0                  ;   8  byte 0
+        lda (snl),y             ;  10
+        tax                     ;  15
+        eor sum                 ;  17
+        sta sum                 ;  20
+        nop                     ;  23
+        nop
+        nop
+        nop
+        nop
+        lda T0,x                ;  33  pair 0 - write r = 40
+        sta PB
+        lda rem                 ;  41
+        sec
+        sbc #1
+        sta rem
+        nop
+        nop
+        nop
+        lda T1,x                ;  57  pair 1 - 64
+        sta PB
+        lda rem+1               ;  65
+        sbc #0
+        sta rem+1
+        nop
+        nop
+        nop
+        bit $00
+        lda T2,x                ;  82  pair 2 - 89
+        sta PB
+        lda rem                 ;  90
+        ora rem+1
+        sta zf
+        nop
+        nop
+        bit $00
+        lda T3,x                ; 106  pair 3 - 113
+        sta PB
+        ldy #1                  ; 114  byte 1
+        lda (snl),y
+        tax
+        eor sum
+        sta sum
+        bit $00
+        lda T0,x                ; 132  pair 4 - 139
+        sta PB
+        lda fr                  ; 140  fraction
+        clc
+        adc #FRAC
+        sta fr
+        lda #0
+        rol
+        sta fcf
+        lda T1,x                ; 157  pair 5 - 164
+        sta PB
+        dec cs                  ; 165
+        nop
+        nop
+        nop
+        nop
+        bit $00
+        lda T2,x                ; 181  pair 6 - 188
+        sta PB
+        nop                     ; 189
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit $00
+        lda T3,x                ; 206  pair 7 - 213
+        sta PB
+        ldy #2                  ; 214  byte 2
+        lda (snl),y
+        tax
+        eor sum
+        sta sum
+        bit $00
+        lda T0,x                ; 232  pair 8 - 239
+        sta PB
+        nop                     ; 240
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda T1,x                ; 256  pair 9 - 263
+        sta PB
+        nop                     ; 264
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        bit $00
+        lda T2,x                ; 281  pair 10 - 288
+        sta PB
+        nop                     ; 289
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda T3,x                ; 305  pair 11 - 312
+        sta PB
+        ldy #3                  ; 313  byte 3
+        lda (snl),y
+        tax
+        eor sum
+        sta sum
+        bit $00
+        lda T0,x                ; 331  pair 12 - 338
+        sta PB
+        lda snl                 ; 339  next unit
+        clc
+        adc #4
+        sta snl
+        nop
+        nop
+        bit $00
+        lda T1,x                ; 356  pair 13 - 363
+        sta PB
+        lda snh                 ; 364
+        adc #0
+        sta snh
+        nop
+        nop
+        nop
+        nop
+        lda T2,x                ; 380  pair 14 - 387
+        sta PB
+        nop                     ; 388
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda T3,x                ; 404  pair 15 - 411
+        sta PB
+bdec    lda zf                  ; 412
+        beq send                ; 415
+        lda cs                  ; 417
+        beq ssb                 ; 420
+        lsr fcf                 ; 422
+bcs1    bcs bcs2                ; 427  +1 cycle with fcf
+bcs2    jmp body                ; 429/430 -> r = 432/433
+
+send    nop                     ; 418 - end - DATA high at r = 437
+        nop
+        nop
+        nop
+        nop
+        nop
+        nop
+        lda #FS                 ; 432
+        sta PB                  ; 434  write 437
+        rts
+
+ssb     nop                     ; 423 - start bit - DATA low at 437, high at 463 + 5 * sdy(ph)
+        nop
+        nop
+        bit $00
+        lda #FS+$02             ; 432
+        sta PB                  ; 434  write 437
+        ldx ph                  ; 438
+        ldy sdy,x               ; 441
+        lda sbd,x               ; 445
+        sta cs                  ; 449
+        lda sbn,x               ; 452
+        sta ph                  ; 456
+sbl     dey                     ; 459 - 5 * sdy - 1 cycles
+        bne sbl
+        lda #FS                 ; 458 + 5 * sdy
+        sta PB                  ; write 463 + 5 * sdy - the time mark
+        nop
+        nop
+        jmp body8               ; -> time mark + 8
+sbe
+
+; start bits - after a header (unit 0), data page 1 (64), data page 2 (128) of a chunk
+sbu     .byt 1, 65, 129         ; (unit of the start bit) + 1 per ph
+sbd     .byt 64, 64, 1          ; units up to the next one
+sbn     .byt 1, 2, 0
+sdy     .byt 56, 31, 28         ; hold - time mark at 463 + 5 * n (the C64 turns its page, wstep)
+
+; per slot
+bl      .byt <(RING+0*SLOT), <(RING+1*SLOT), <(RING+2*SLOT), <(RING+3*SLOT), <(RING+4*SLOT)
+        .byt <(RING+5*SLOT), <(RING+6*SLOT)
+bh      .byt >(RING+0*SLOT), >(RING+1*SLOT), >(RING+2*SLOT), >(RING+3*SLOT), >(RING+4*SLOT)
+        .byt >(RING+5*SLOT), >(RING+6*SLOT)
+        .dsb T0 - *, 0          ; error here = the code has grown into the pair tables
+        .dsb $1000 - *, 0
+ENC                             ; uploaded into the ring - the tables are built from it first
+#include "enc.inc"
+end
+; ---- second part - behind the ring ($1F00, uploaded as a block of its own)
+        * = $1f00
+; ---- stops - at the end of the oldest chunk (tail, empty sector, ring end) jump on; retire sent
+; slots; frontier (units up to the next stop) -> fl, gl (frames, at most 63)
+adv     lda used
+        bne ad1
+        jmp ad9
+ad1     ldx qh
+        lda snl                 ; at the end of the chunk?
+        cmp cel,x
+        bne ad4
+        lda snh
+        cmp ceh,x
+        bne ad4
+        lda tailf,x             ; tail after it - only if allowed (atl) and the C64 is ready
+        bpl ad2
+        lda atl
+        bne adt
+        jmp ad9
+adt     lda PB
+        and #$04
+        bne ad0
+        jmp ad9
+ad0     lda tsd,x
+        sta tbuf+1
+        lda sum
+        sta tbuf+2
+        lda snl
+        pha
+        lda snh
+        pha
+        lda #<tbuf
+        sta snl
+        lda #>tbuf
+        sta snh
+        lda #1
+        sta rem
+        lda #0
+        sta rem+1
+        lda #$ff
+        sta cs
+        jsr strm0
+        pla
+        sta snh
+        pla
+        sta snl
+        lda #0
+        sta sum
+        ldx qh
+        sta tailf,x
+ad2     lda bl,x                ; on at the next slot (ring order)
+        clc
+        adc #<SLOT
+        sta snl
+        lda bh,x
+        adc #>SLOT
+        sta snh
+        cpx #NSLOT-1
+        bne ad3
+        lda #<RING
+        sta snl
+        lda #>RING
+        sta snh
+ad3     jsr retire
+        jmp adv
+ad4     lda snh                 ; outside the oldest chunk (the frames ran on) - retire it
+        cmp bh,x
+        bcc ad5
+        bne ad6
+        lda snl
+        cmp bl,x
+        bcc ad5
+ad6     lda snh
+        cmp ceh,x
+        bcc ad7
+        bne ad5
+        lda snl
+        cmp cel,x
+        bcc ad7
+ad5     jsr retire
+        jmp adv
+ad7     stx tq                  ; frontier - over full chunks of the same side up to a stop
+        ldy used
+ad8     lda tailf,x
+        bmi ad10
+        lda emp,x
+        bmi ad10
+        cpx #NSLOT-1
+        beq ad10
+        dey
+        beq ad10
+        inx
+        jmp ad8
+ad10    lda cel,x               ; fl = (end - pointer) / 4
+        sec
+        sbc snl
+        sta fl
+        lda ceh,x
+        sbc snh
+        lsr
+        ror fl
+        lsr
+        ror fl
+        sta fl+1
+        cmp #0
+        bne ad11
+        lda fl
+        cmp #64
+        bcc ad12
+ad11    lda #63
+ad12    sta gl
+        rts
+ad9     lda #0
+        sta fl
+        sta fl+1
+        sta gl
+        rts
+
+end2
+        .dsb $2000 - *, 0       ; error here = part 2 is longer than one page
+

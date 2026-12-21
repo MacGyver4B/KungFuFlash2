@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """genrd.py DS TL [pal|ntsc] - RFDC1581 read, the frame of rfr4.a65 (frm.inc).
-A frame = 11 WD bytes read + one unit of 4 bytes sent, if the C64 is ready (rdy at K, burst on
-SRQ only then; the unit counts by msk without branches). Entered by a branch from one of the
+A frame = 11 WD bytes read + one unit of 4 bytes sent, if the C64 is ready and the send limit
+gl allows it (rdy = PB and okt[gl] at K, burst on SRQ only then; the unit counts by msk without
+branches, gl -= 1). The frame ends with dec fcnt / beq fend / jmp pwc. Entered by a branch from one of the
 8 DRQ checks (lda WDC / and #2 / bne, 8 cycles apart) - the frame starts SMIN..SMAX = 6..14
 cycles after the DRQ. Read windows (win) from the measured data rate - the Replica 1581
 (fdc1581-zeit) 63.3..64.3 cycles per byte over 11..16 bytes, the slow side widened to 64.6 -
 and the WD1772 service time 47 cycles (datasheet), margin 2 / 3 cycles. The frame ends before
 the DRQ of byte 11, the next one starts on it again - no drift over more than 11 bytes.
 Send - the 4 bytes from (snl),y into st0..st3 (and the xor sum), pairs lda Tk,x / sta PB,
-snl/snh += 4. G0..G3 after the reads of the same bytes (frame 0 of a side sends unit 0).
+snl/snh += 4 (gl keeps the pointer out of the slot being read).
 The placement is searched (seeds), every read is checked against its window here, and the
 whole read was run cycle exact (rsim.py - drive and C64 code, WD model, 61.5..64.5).
 Before 21.12.2026 (genf3.py) - 16 bytes and 8-byte packets per frame, windows from a wrong
@@ -49,7 +50,7 @@ def build(name, reads, seed=0):
     if reads:
         put(0, [('ldy #0', 2), ('lda WDD', 4), ('sta (rp),y', 6)], 'R0')
     # burst only if the C64 was ready (Y = 4: SDR, Y = 0: TOD $4008, no shift) - FLAG then always means a counted packet
-    put(k0, [('lda PB', 4), ('sta rdy', 3), ('and #4', 2), ('tay', 2), ('lda #$51', 2), ('sta CRA', 4), ('lda #$ff', 2),
+    put(k0, [('ldx gl', 3), ('lda PB', 4), ('and okt,x', 4), ('sta rdy', 3), ('and #4', 2), ('tay', 2), ('lda #$51', 2), ('sta CRA', 4), ('lda #$ff', 2),
              ('sta SDR-4,y', 5),
              ('lda #FS+$02', 2), ('sta PB', 4)], 'K')
     tl = k0 + TL
@@ -68,12 +69,13 @@ def build(name, reads, seed=0):
         lo = 0 if j == 0 else pend['P%d' % (4 * j - 1)]
         hi = pstart['P%d' % (4 * j)] - 4
         pieces.append(('G%d' % j, [('ldy #%d' % j, 2), ('lda (snl),y', 5), ('sta st%d' % j, 3), ('eor sumn', 3), ('sta sumn', 3)],
-                       0, hi - 16, ['S'] + (['R%d' % (j - 1)] if reads and j >= 2 else []) + (['W'] if reads and j == 0 else []), None))
+                       0, hi - 16, ['S'], None))
         pieces.append(('F%d' % j, [('ldx st%d' % j, 3)], lo, hi + 1, ['G%d' % j], None))
     after_a = ['A%d' % j for j in range(P)]
     after_c = ['G%d' % j for j in range(P)]
     pieces.append(('M1', [('lda rdy', 3), ('and #4', 2), ('cmp #4', 2), ('lda #0', 2), ('sbc #0', 2), ('sta msk', 3)],
                    0, 2000, [], None))
+    pieces.append(('GL', [('lda gl', 3), ('clc', 2), ('sbc msk', 3), ('sta gl', 3)], 0, 2000, ['M1'], None))   # msk = $ff - not sent; gl -= 1 - (not sent)
     pieces.append(('M2', [('lda sumn', 3), ('eor sum', 3), ('and msk', 3), ('eor sumn', 3), ('sta sum', 3)],
                    0, 2000, after_c + ['M1'], None))
     after_f = ['G%d' % j for j in range(P)]
@@ -81,7 +83,7 @@ def build(name, reads, seed=0):
                    0, 2000, after_f, None))
     pieces.append(('V2', [('lda snh', 3), ('adc #0', 2), ('sta snh', 3)], 0, 2000, ['V1'], 'V1'))
     if reads:
-        pieces.append(('W', [('ldy #%d' % (KR - 1), 2), ('lda tmp15', 3), ('sta (rpo),y', 6)], 0, 60, [], None))
+        pieces.append(('W', [('ldy #%d' % (KR - 1), 2), ('lda tmp15', 3), ('sta (rpo),y', 6)], 0, 900, [], None))
         for j in range(1, KR - 1):
             lo, hi = win(j)
             pieces.append(('R%d' % j, [('ldy #%d' % j, 2), ('lda WDD', 4), ('sta (rp),y', 6)], lo - 5, hi - 5, [], None))
@@ -180,7 +182,9 @@ def build(name, reads, seed=0):
             else:
                 out.append('        %-20s; %4d %s' % (txt, t, tag))
             t += c
-    out.append('        jmp fret              ; %4d' % t)
+    out.append('        dec fcnt              ; %4d' % t)
+    out.append('        beq fend')
+    out.append('        jmp pwc')
     return out, t
 
 def tryb(name, reads):
