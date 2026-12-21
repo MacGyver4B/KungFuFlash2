@@ -459,7 +459,24 @@ ct4a    jsr isd81               ; a D81 in the REU?
         jmp jend
 ct4b    jmp cmain
 ct5     jsr errtab              ; error table with errors - only a note
-        jsr dreset
+        ldx #19                 ; all tracks, format as needed
+        lda #$ff
+ct5a    sta wtam,x
+        dex
+        bpl ct5a
+#ifdef TESTRW
+        lda #$df                ; test build - tracks 5 and 100 left out of the first pass,
+        sta wtam                ; reported bad (the second pass must write them)
+        lda #$ef
+        sta wtam+12
+#endif
+        lda #0
+        sta wfall
+        sta nrw
+        lda #<msgwp
+        ldy #>msgwp
+        jsr prs
+ct5r    jsr dreset
         ldx #0                  ; PAL or NTSC drive code
         lda $02a6
         bne ct6
@@ -484,12 +501,55 @@ wdl1    lda cpkn,x
         bne wdl1
 wdl2
         jsr kcal
-        jsr wrrun
+        ldx #dmt-dmw            ; M-W tam, fall
+        ldy #27
+        jsr dcmd
+        lda wfall               ; time from the start of the first pass (as before) to the end
+        bne ct5w
+        jsr tstart
+ct5w    jsr wrrun
         lda #8                  ; results from $0B08
         sta mroff
         lda #$0b
         jsr mrres
+        lda wfall
+        bne ct5m
+#ifdef TESTRW
+        lda #$08
+        sta res+5
+        lda #$10
+        sta res+100
+#endif
+        jsr mklist              ; tracks with errors - once more (format, write, verify)
+        beq ct5s
+        lda #<msgrw
+        ldy #>msgrw
+        jsr prs
+        lda nrw
+        jsr pdec
+        lda #<msgrx
+        ldy #>msgrx
+        jsr prs
+        lda #1
+        sta wfall
+        jmp ct5r
+ct5m    ldx #0                  ; second pass - the tracks not in it were all right
+ct5n    jsr tst
+        bne ct5o
+        lda #0
+        sta res,x
+ct5o    inx
+        cpx #NSIDE
+        bne ct5n
+ct5s    jsr tstop
         jsr showres
+        lda nrw
+        beq ct5t
+        jsr pdec
+        lda #<msgrd
+        ldy #>msgrd
+        jsr prs
+ct5t
         lda bad
         beq ct6a
         lda #<msgce
@@ -1600,8 +1660,7 @@ kval    .byt 0
 kswp    .byt 0
 
 ; ---- write all tracks - M-E, then per track REU -> DBUF and send; time with TOD
-wrrun   jsr tstart
-        jsr mecall              ; UNLISTEN starts the drive code
+wrrun   jsr mecall              ; UNLISTEN starts the drive code
         lda #REL
         sta PA2
         ldy #40                 ; ~50 ms - calibration in the drive
@@ -1610,9 +1669,6 @@ wt1     dex
         bne wt1
         dey
         bne wt0
-        lda #<msgwp
-        ldy #>msgwp
-        jsr prs
         sei                     ; interrupts and screen off for the whole run - no badlines
         lda $d011
         and #$ef
@@ -1626,12 +1682,15 @@ wt1     dex
         sta reua
         sta reua+1
         sta reua+2
-ws0     jsr fetch               ; REU -> DBUF; empty sectors, xor, header, final unit, list
+ws0     ldx side                ; only the tracks in wtam
+        jsr tst
+        beq wsn
+        jsr fetch               ; REU -> DBUF; empty sectors, xor, header, final unit, list
         jsr send
         lda #REL
         sta PA2
         inc $d020
-        clc                     ; next track in the REU
+wsn     clc                     ; next track in the REU
         lda reua+1
         adc #>5120
         sta reua+1
@@ -1645,8 +1704,7 @@ wsd     bit PA2                 ; the drive pulls DATA low once the last track i
         bmi wsd                 ; CLOSE (ATN) waits until it is back in the DOS
         jsr kernon
         lda #15
-        jsr CLOSE               ; blocks until the drive is back in the DOS
-        jmp tstop
+        jmp CLOSE               ; blocks until the drive is back in the DOS
 
 ; ---- REU (reua) -> DBUF, 5120 bytes, one DMA per sector (512 bytes) - a DMA across the
 ; 512 KB boundary of the REU wraps to 0 in VICE; xor of the bytes -> mx
@@ -1804,6 +1862,7 @@ segy    .dsb 24, 0
 ; unit with the frame gaps (cpkp / cpkn, genwr.py - the drive writes WD bytes between the
 ; samples), DATA low - a stream starts (cpks). After a unit the tail checks DATA - low - the next
 ; unit at once (stream), high - ready again.
+        .dsb ((((* & $ff) + $3c) >> 8) * (256 - (* & $ff))), 0  ; (pk .. cpkp on one page)
 send    lda #0
         sta si
         ldx si                  ; first segment
@@ -1832,8 +1891,65 @@ pm      bit PA2                 ; DATA high - the time mark (genwr.py RISE, D1, 
         .dsb 24, $ea            ; (room for the NTSC unit - copied over cpkp at the start)
 pst
 #include "cwrs.inc"
+; ---- (in the room before utail - the unit code ends with jmp utail)
+; ---- tracks with an error -> wtam (none if the disk is write protected), count -> nrw and A
+; (Z set - none)
+mklist  ldx #19
+        lda #0
+ml0     sta wtam,x
+        dex
+        bpl ml0
+        sta nrw
+        ldx #NSIDE-1
+ml1     lda res,x
+        and #$40
+        bne ml9
+        dex
+        cpx #$ff
+        bne ml1
+        ldx #0
+ml2     lda res,x
+        beq ml3
+        inc nrw
+        txa
+        and #7
+        tay
+        txa
+        lsr
+        lsr
+        lsr
+        stx tsxv
+        tax
+        lda wtam,x
+        ora bitm,y
+        sta wtam,x
+        ldx tsxv
+ml3     inx
+        cpx #NSIDE
+        bne ml2
+ml9     lda nrw
+        rts
+
+; ---- Z clear if track X is in wtam (X kept)
+tst     stx tsxv
+        txa
+        and #7
+        tay
+        txa
+        lsr
+        lsr
+        lsr
+        tax
+        lda wtam,x
+        ldx tsxv
+        and bitm,y
+        rts
+bitm    .byt 1, 2, 4, 8, 16, 32, 64, 128
+tsxv     .byt 0
+nrw     .byt 0                  ; tracks written a second time
+
 ; tail of a unit (genwr.py C_CHK, C_RDY, C_NEXT) - C64 cycles from the write of the last pair (w)
-        .dsb ((((* & $ff) + $50) >> 8) * (256 - (* & $ff))), $ea  ; (no page cross in utail)
+        .dsb ((((* & $ff) + $5a) >> 8) * (256 - (* & $ff))), $ea  ; (no page cross in utail)
 utail   nop
         bit PA2                 ; w+21 - DATA low - the drive wants the next unit at once
         bpl ucont
@@ -2220,6 +2336,9 @@ dc1     lda dmw,x
 dmw     .byt "M-W", $fb, $01, 1, 0
 dme     .byt "M-E", $ca, $af
 dct     .byt 0, 0
+dmt     .byt "M-W", $07, $03, 21 ; tam, fall of the write drive code (rfw.a65 - $0307, $031B)
+wtam    .dsb 20, $ff            ; tracks to write - bit n & 7 of byte n / 8
+wfall   .byt 0                  ; 1 - format every track
 
 cmdopen lda #15
         ldx fdev
@@ -2309,19 +2428,33 @@ elen    .byt 0
 ebuf    .dsb 40, 0
 
 ; ---- A (0-99) as a decimal number
-pdec    ldx #"0"-1
+pdec    ldy #0                  ; Y - digits printed (no leading zeros)
+        ldx #"0"-1
+pd0     inx
+        sec
+        sbc #100
+        bcs pd0
+        adc #100
+        jsr pdig
+        ldx #"0"-1
 pd1     inx
         sec
         sbc #10
         bcs pd1
-        adc #10+"0"
-        pha
-        txa
-        cmp #"0"
-        beq pd2
-        jsr CHROUT
-pd2     pla
+        adc #10
+        jsr pdig
+        ora #"0"
         jmp CHROUT
+pdig    pha                     ; X - a digit, printed unless a leading zero
+        txa
+        cpy #0
+        bne pg1
+        cmp #"0"
+        beq pg2
+pg1     iny
+        jsr CHROUT
+pg2     pla
+        rts
 
 prs     sta n
         sty n+1
@@ -2376,6 +2509,9 @@ msgcg   .byt "RUN/STOP = EXIT, OTHER KEY = WRITE", 13, 0
 msgnd   .byt 13, "NO D81 IN THE REU", 13, 0
 msget   .byt "THE D81 HAS ERRORS IN ITS ERROR TABLE -", 13, "THEY ARE NOT WRITTEN.", 13, 0
 msgwp   .byt 13, "WRITING ...", 13, 0
+msgrw   .byt 13, "REWRITING ", 0
+msgrx   .byt " TRACKS ...", 13, 0
+msgrd   .byt " TRACKS REWRITTEN", 13, 0
 msgce   .byt 13, 18, "THE COPY HAS ERRORS", 146, 13, 0
 msgcd   .byt 13, "DONE. PLEASE REMOVE THE DISK!", 13, 0
 msgcn   .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13

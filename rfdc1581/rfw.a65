@@ -1,5 +1,6 @@
-; rfw.a65 - RFDC1581 write, drive side ($0300, xa). Writes NSIDE tracks (from logical track 1,
-; head 1 first) from the bus to the disk. Started with M-E $0300; kcal ($0303) before.
+; rfw.a65 - RFDC1581 write, drive side ($0300, xa). Writes the tracks set in tam ($0307, all of
+; the NSIDE by default; head 1 first) from the bus to the disk. Started with M-E $0300; kcal
+; ($0303) before. fall ($031B) = 1 - format every track (the rewrite of bad tracks).
 ; Bus - C64 -> 1581 in units of 4 bytes. The drive starts a unit itself - force load of timer A,
 ;   SDR = $FF (fast serial output, CNT -> SRQ -> FLAG of the C64); the C64 sends 16 bit pairs on
 ;   CLK and DATA, the drive samples them at fixed times (genwr.py). After a unit the C64 checks
@@ -20,7 +21,8 @@
 ;   (read sector, data not read) while the stream takes the rest of the next track; then the
 ;   stream alone until the next track is complete. Unformatted (read address finds nothing) -
 ;   the track is formatted with write track first (from then on for every track).
-; Results - RES+n - status of track n (WD bits $1C/$40 of write and verify, bit 0 = check error).
+; Results - RES+n - status of track n (WD bits $1C/$40 of write and verify, bit 0 = check error);
+;   only valid for the tracks in tam.
 
 PB      = $4001
 CIAPA   = $4000
@@ -51,7 +53,7 @@ KR      = 11                    ; WD bytes per frame
 ; ---- variables - zero page $A0-$F5 (saved to $012A-$017F at the start, back at the end; page 1
 ; there is free - the ROM uses $0100-$0110 and $0129, the stack is above $0185)
 tmp     = $a0
-trn     = $a1                   ; track number (0 .. NSIDE-1)
+trn     = $a1                   ; tracks written so far (0 .. ntr-1)
 trk     = $a2                   ; logical track
 curtrk  = $a3
 head    = $a4
@@ -101,6 +103,8 @@ ocra    = $ea
 oddrb   = $eb
 nerr    = $ec                   ; check error of the track being received
 tmph    = $ee
+tnum    = $e5                   ; track being written (0 .. NSIDE-1 - track * 2 + side)
+ntr     = $e6                   ; tracks to write (bits set in tam)
 pbv     = $f1                   ; PB in the frames - FS, at the end FS + 2
 okt     = OKT
 fq      = $0111                 ; free slots (queue, 16 bytes - page 1 is free there)
@@ -114,7 +118,23 @@ zs      = $012a                 ; saved zero page $A0-$F5 ($56 bytes, up to $017
 start   jmp init                ; the init code lies in page $0B - overwritten later
 kcalv   jmp kcal                ; $0303 - measure K (M-E before the run, back to the DOS)
 kres    .byt 0                  ; $0306 - K, read by the C64 with M-R
-go                              ; (variables set in init)
+tam     .dsb 20, $ff            ; $0307 - tracks to write, bit n & 7 of byte n / 8 (M-W by the C64;
+                                ; the C64 sends only these tracks, in order)
+fall    .byt 0                  ; $031B - 1 - format every track
+go      lda fall
+        sta fmode
+        lda #0                  ; (other variables set in init) - count the tracks, the first one
+        sta tnum
+gc1     jsr tbit
+        bcc gc2
+        inc ntr
+gc2     inc tnum
+        lda tnum
+        cmp #NSIDE
+        bne gc1
+        lda #$ff
+        sta tnum
+        jsr nxtn
 rx0     jsr rxtry               ; track 0 complete before the first write
         lda rc
         beq rx0
@@ -177,7 +197,7 @@ vr1     jsr vpoll
 vr2     lda #1                  ; the stream alone until the next track is complete (or all)
         sta nvf
 vr4     lda rc
-        cmp #NSIDE
+        cmp ntr
         beq vr5
         sec
         sbc trn
@@ -185,23 +205,44 @@ vr4     lda rc
         bcs vr5
         jsr rxtry
         jmp vr4
-vr5     ldx trn
+vr5     ldx tnum
         lda st
         sta RES,x
-        inx
-        stx trn
-        cpx #NSIDE
+        inc trn
+        lda trn
+        cmp ntr
         bne vr6
         jmp fin
-vr6     lda head                ; next track - head 1 -> head 0 -> next logical track
-        beq nt1
+vr6     jsr nxtn
+        jmp nside
+
+; ---- next track of tam -> tnum, trk (physical, 0-79), head (1 - side 0, 0 - side 1)
+nxtn    inc tnum
+        jsr tbit
+        bcc nxtn
+        lda tnum
+        lsr
+        sta trk
         lda #0
+        rol
+        eor #1
         sta head
-        jmp nside
-nt1     lda #1
-        sta head
-        inc trk
-        jmp nside
+        rts
+
+; ---- C = bit tnum of tam
+tbit    lda tnum
+        and #7
+        tay
+        lda tnum
+        lsr
+        lsr
+        lsr
+        tax
+        lda tam,x
+tb1     lsr
+        dey
+        bpl tb1
+        rts
 
 ; ---- the map of the received track becomes the one to write
 newmap  ldx #9
@@ -276,7 +317,7 @@ bkg     ldx rst                 ; new gl
         lda #1                  ; final unit
         bne bgs
 bgh     lda rc                  ; header - one unit if a track is still to come, not more than
-        cmp #NSIDE              ; one track ahead of the one written (its map must wait for
+        cmp ntr                 ; one track ahead of the one written (its map must wait for
         bcs bg0                 ; newmap)
         sbc trn                 ; (C clear - rc - trn - 1 - $FF or 0 - grant, 1 - no)
         bcc bg1
@@ -329,8 +370,9 @@ final   lda sum
         sta nerr
 fi1     lda nerr                ; result of the track received
         sta nexterr
-        lda rc                  ; the last track - DATA low from now on (the frames too), so
-        cmp #NSIDE-1            ; the C64's CLOSE waits until the DOS takes over
+        ldx rc                  ; the last track - DATA low from now on (the frames too), so
+        inx                     ; the C64's CLOSE waits until the DOS takes over
+        cpx ntr
         bne fi2
         lda #FS+$02
         sta pbv
@@ -769,8 +811,6 @@ cs1     dex
         sta CIAPA
         lda #$09                ; restore (h = 1, step rate as the DOS)
         jsr wdcmd
-        lda #1
-        sta head
         lda #$ff
         sta curtrk              ; no track sought yet
         ldx #$3f                ; tables - okt, pmh (no carry - the same page; carry - from the first

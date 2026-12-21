@@ -54,7 +54,7 @@ for b in ('rfw', 'rfwn'):
     dl = lab(b + '.lab')
     assert dl['codeend'] <= 0xb00 and dl['init'] == 0xb00, (b, hex(dl['codeend']))
     assert dl['g3'] + 30 <= 0xba8, (b, 'init runs into the tables')
-    assert dl['kcalv'] == 0x303 and dl['kres'] == 0x306, b
+    assert dl['kcalv'] == 0x303 and dl['kres'] == 0x306 and dl['tam'] == 0x307 and dl['fall'] == 0x31b, b
     assert dl['pmt'] >> 8 == (dl['pmt'] + 0x29) >> 8, (b, 'pmh crosses a page')
     # taken branches in timed code - no page cross (+1 cycle)
     for a, c in (('pwc', 'pwce'), ('sbn', 'sbn')):
