@@ -118,98 +118,9 @@ fl      = $bd                   ; +1 units up to the stop (frontier)
 cur     = $bf                   ; sector being read
 
         * = $0300
-start   sei
-        ldx #$1f
-sz      lda $a0,x
-        sta zs,x
-        dex
-        bpl sz
-sa      bit PB                  ; ATN still active (UNLISTEN) - wait
-        bmi sa
-        ldx #0                  ; pair tables from ENC
-mt      lda ENC,x
-        asl
-        and #$0a
-        ora #FS
-        sta T0,x
-        lda ENC,x
-        and #$0a
-        ora #FS
-        sta T1,x
-        lda ENC,x
-        lsr
-        lsr
-        lsr
-        and #$0a
-        ora #FS
-        sta T2,x
-        lda ENC,x
-        lsr
-        lsr
-        lsr
-        lsr
-        and #$0a
-        ora #FS
-        sta T3,x
-        inx
-        bne mt
-        ldx #zs-$1e20-1         ; variables behind the ring up to zs - all 0 (pend, tailf ...)
-        lda #0
-cv0     sta $1e20,x
-        dex
-        bpl cv0
-        ldx #63                 ; send limit table, tail unit
-ok1     lda #$ff
-        sta okt,x
-        dex
-        bne ok1
-        lda #0
-        sta okt
-        lda #$3c
-        sta tbuf
-        lda #$c3
-        sta tbuf+3
-        lda CRA
-        sta ocra
-        lda CRB
-        sta ocrb
-        lda DDRB
-        sta oddrb
-        ora #FS
-        sta DDRB
-        lda #FS
-        sta PB
-        lda #LT
-        sta TALO
-        lda #0
-        sta TAHI
-        lda #$ff                ; timer B counts the underflows of A - one tick every 8 cycles
-        sta TBLO
-        sta TBHI
-        lda #$51
-        sta CRA
-        sta CRB
-        lda #$ff
-        sta SDR
-        lda CIAPA
-        and #$fb                ; motor on
-        ora #$40                ; LED
-        sta CIAPA
-        lda #$09                ; restore
-        jsr wdcmd
-        lda #0                  ; (side, trk, queue - 0 from the clearing above)
-        sta sum
-        sta gl
-        lda #1
-        sta head
-        lda #$ff
-        sta curtrk
-        lda #<RING
-        sta snl
-        lda #>RING
-        sta snh
-        lda #1
-        sta atl
+start   jmp init               ; (the start code lies in the ring - $1100, overwritten later)
+; free room for later code - the rest keeps its addresses (and so its timing) as before
+        .dsb $03cf - *, 0
 
 ; ---- one track
 nside   ldx #9
@@ -1055,7 +966,102 @@ bh      .byt >(RING+0*SLOT), >(RING+1*SLOT), >(RING+2*SLOT), >(RING+3*SLOT), >(R
         .dsb $1000 - *, 0
 ENC                             ; uploaded into the ring - the tables are built from it first
 #include "enc.inc"
-end
+; ---- start - runs once, before the first sector is read (lies in ring slot 0)
+init    sei
+        ldx #$1f
+sz      lda $a0,x
+        sta zs,x
+        dex
+        bpl sz
+sa      bit PB                  ; ATN still active (UNLISTEN) - wait
+        bmi sa
+        ldx #0                  ; pair tables from ENC
+mt      lda ENC,x
+        asl
+        and #$0a
+        ora #FS
+        sta T0,x
+        lda ENC,x
+        and #$0a
+        ora #FS
+        sta T1,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T2,x
+        lda ENC,x
+        lsr
+        lsr
+        lsr
+        lsr
+        and #$0a
+        ora #FS
+        sta T3,x
+        inx
+        bne mt
+        ldx #zs-$1e20-1         ; variables behind the ring up to zs - all 0 (pend, tailf ...)
+        lda #0
+cv0     sta $1e20,x
+        dex
+        bpl cv0
+        ldx #63                 ; send limit table, tail unit
+ok1     lda #$ff
+        sta okt,x
+        dex
+        bne ok1
+        lda #0
+        sta okt
+        lda #$3c
+        sta tbuf
+        lda #$c3
+        sta tbuf+3
+        lda CRA
+        sta ocra
+        lda CRB
+        sta ocrb
+        lda DDRB
+        sta oddrb
+        ora #FS
+        sta DDRB
+        lda #FS
+        sta PB
+        lda #LT
+        sta TALO
+        lda #0
+        sta TAHI
+        lda #$ff                ; timer B counts the underflows of A - one tick every 8 cycles
+        sta TBLO
+        sta TBHI
+        lda #$51
+        sta CRA
+        sta CRB
+        lda #$ff
+        sta SDR
+        lda CIAPA
+        and #$fb                ; motor on
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore
+        jsr wdcmd
+        lda #0                  ; (side, trk, queue - 0 from the clearing above)
+        sta sum
+        sta gl
+        lda #1
+        sta head
+        lda #$ff
+        sta curtrk
+        lda #<RING
+        sta snl
+        lda #>RING
+        sta snh
+        lda #1
+        sta atl
+        jmp nside
+        .dsb $1200 - *, 0       ; error here = the start code is longer than one page
+end                             ; (part 1 - $0300-$11FF, $F00 bytes)
 ; ---- second part - behind the ring ($1F00, uploaded as a block of its own)
         * = $1f00
 ; ---- stops - at the end of the oldest chunk (tail, empty sector, ring end) jump on; retire sent

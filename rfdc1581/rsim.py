@@ -148,8 +148,8 @@ class DMem:
         s.m[a] = v
 dm = DMem()
 img = open(B + '/rfr5.bin', 'rb').read()
-dm.m[0x300:0x1100] = img[:0xe00]
-dm.m[0x1f00:0x1f00 + len(img) - 0xe00] = img[0xe00:]
+dm.m[0x300:0x1200] = img[:0xf00]
+dm.m[0x1f00:0x1f00 + len(img) - 0xf00] = img[0xf00:]
 
 # ---------------- C64 memory
 class CMem:
