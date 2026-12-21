@@ -2450,13 +2450,13 @@ fdrvend
 #include "txtab.inc"
 rdrv
 #ifdef SLOWREAD
-        .bin 0, $e00, "rfr5s.bin"
+        .bin 0, $f00, "rfr5s.bin"
 rdrv2
-        .bin $e00, 0, "rfr5s.bin"
+        .bin $f00, 0, "rfr5s.bin"
 #else
-        .bin 0, $e00, "rfr5.bin"
+        .bin 0, $f00, "rfr5.bin"
 rdrv2
-        .bin $e00, 0, "rfr5.bin"
+        .bin $f00, 0, "rfr5.bin"
 #endif
 rdrvend
 wdrv
