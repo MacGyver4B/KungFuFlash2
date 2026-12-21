@@ -582,6 +582,8 @@ fin     lda CIAPA
         lda oddrb
         sta DDRB
         lda ICR
+        lda fmode               ; formatted (no 1581 format found) - for the C64 (M-R)
+        sta fall
         ldx #$55                ; zero page $A0-$F5 back
 fz      lda zs,x
         sta $a0,x

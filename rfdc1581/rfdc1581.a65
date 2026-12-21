@@ -37,6 +37,9 @@ FINB    = $6bfc                 ; ... final unit
 sp      = $f7                   ; write - send pointer (low byte 0), $F7/$F8
 curp    = $f9                   ; ... page of the segment (0 = list done)
 si      = $fa                   ; ... next entry of the segment list
+RALL    = $5400                 ; write - results of all passes (160 bytes)
+WTAM0   = $54a0                 ; ... the track list of the first pass (20 bytes)
+BAMB    = $6400                 ; ... BAM of the image (smart, 512 bytes)
 EBUF    = $5600                 ; error table (3200 bytes)
 HT      = $5500                 ; headers of a read track (10 x 4 bytes), tail at +40 (4 bytes)
 HL      = $55fc                 ; headers and the tail are received here (end of the page)
@@ -388,10 +391,14 @@ cm1     jsr waitkey
         bne cm2
         jmp quit
 cm2     cmp #"I"
-        bne cm3
+        bne cm2a
         jsr kload               ; image - load from SD (KFF2) or what is in the REU
         bcs cmain
+        jsr askm                ; full or smart write
+        bcs cmain
         jmp target
+cm2a    jsr fsk                 ; F - full copy, S - smart copy, else wait
+        bcs cm1
 cm3     lda $02a6               ; reading - PAL only
         bne cm4
         lda #<msgnt
@@ -459,20 +466,35 @@ ct4a    jsr isd81               ; a D81 in the REU?
         jmp jend
 ct4b    jmp cmain
 ct5     jsr errtab              ; error table with errors - only a note
-        ldx #19                 ; all tracks, format as needed
-        lda #$ff
-ct5a    sta wtam,x
+        ldx #NSIDE-1            ; results of all passes
+        lda #0
+c50     sta RALL,x
         dex
-        bpl ct5a
+        cpx #$ff
+        bne c50
+        sta nrw
+        sta wfall
+        sta pass
+        lda smart
+        beq c51
+        jsr mkbam               ; smart - the tracks with used blocks (BAM of the image), 40
+        jmp c52
+c51     ldx #19                 ; full - all tracks, format as needed
+        lda #$ff
+c51a    sta wtam,x
+        dex
+        bpl c51a
 #ifdef TESTRW
         lda #$df                ; test build - tracks 5 and 100 left out of the first pass,
         sta wtam                ; reported bad (the second pass must write them)
         lda #$ef
         sta wtam+12
 #endif
-        lda #0
-        sta wfall
-        sta nrw
+c52     ldx #19                 ; the list of the first pass (the empty tracks are the rest)
+c53     lda wtam,x
+        sta WTAM0,x
+        dex
+        bpl c53
         lda #<msgwp
         ldy #>msgwp
         jsr prs
@@ -504,7 +526,7 @@ wdl2
         ldx #dmt-dmw            ; M-W tam, fall
         ldy #27
         jsr dcmd
-        lda wfall               ; time from the start of the first pass (as before) to the end
+        lda pass                ; time from the start of the first pass (as before) to the end
         bne ct5w
         jsr tstart
 ct5w    jsr wrrun
@@ -512,15 +534,54 @@ ct5w    jsr wrrun
         sta mroff
         lda #$0b
         jsr mrres
-        lda wfall
-        bne ct5m
+        ldx #0                  ; results of the tracks of this pass
+c54     jsr tst
+        beq c55
+        lda res,x
+        sta RALL,x
+c55     inx
+        cpx #NSIDE
+        bne c54
+        lda pass
+        bne c57
+        inc pass                ; after the first pass
 #ifdef TESTRW
         lda #$08
-        sta res+5
+        sta RALL+5
         lda #$10
-        sta res+100
+        sta RALL+100
 #endif
-        jsr mklist              ; tracks with errors - once more (format, write, verify)
+        lda smart               ; smart onto an unformatted disk - the empty tracks get formatted
+        beq c57                 ; too (the drive found no 1581 format - fall = 1)
+        ldy #mrfm-mrcmd
+        jsr mr1
+        beq c57
+        ldx #19
+c56     lda WTAM0,x
+        eor #$ff
+        sta wtam,x
+        dex
+        bpl c56
+        jsr cntw
+        beq c57
+        pha
+        lda #<msgfe
+        ldy #>msgfe
+        jsr prs
+        pla
+        jsr pdec
+        lda #<msgfx
+        ldy #>msgfx
+        jsr prs
+        lda #1
+        sta wfall
+        jmp ct5r
+c57     lda pass                ; the tracks with an error once more (format, write, verify)
+        cmp #2
+        beq ct5s
+        lda #2
+        sta pass
+        jsr mklist
         beq ct5s
         lda #<msgrw
         ldy #>msgrw
@@ -533,15 +594,13 @@ ct5w    jsr wrrun
         lda #1
         sta wfall
         jmp ct5r
-ct5m    ldx #0                  ; second pass - the tracks not in it were all right
-ct5n    jsr tst
-        bne ct5o
-        lda #0
-        sta res,x
-ct5o    inx
-        cpx #NSIDE
-        bne ct5n
 ct5s    jsr tstop
+        ldx #NSIDE-1            ; results of all passes - tracks not written count as good
+c58     lda RALL,x
+        sta res,x
+        dex
+        cpx #$ff
+        bne c58
         jsr showres
         lda nrw
         beq ct5t
@@ -662,12 +721,114 @@ au3     jsr waitkey
         beq au9
         cmp #"A"
         beq au9
-        cmp #13
-        bne au3
+        jsr fsk                 ; F - full, S - smart
+        bcs au3
         jmp ct4
 au9     jmp quit
 
+; ---- F / S -> smart (C clear), other keys C set
+fsk     ldx #0
+        cmp #"F"
+        beq fs1
+        inx
+        cmp #"S"
+        bne fs9
+fs1     stx smart
+        clc
+        rts
+fs9     sec
+        rts
+
+; ---- full or smart write (image) - C set on RUN/STOP
+askm    lda #<msgmw
+        ldy #>msgmw
+        jsr prs
+am1     jsr waitkey
+        cmp #3
+        beq am9
+        jsr fsk
+        bcs am1
+        rts
+am9     sec
+        rts
+
 wdrvtab .word wdrv, wdrvend, wdrvn, wdrvnend
+
+; ---- smart - tracks with a used block in the BAM of the image (40/1 tracks 1-40, 40/2 41-80;
+; per track free count and 5 bytes, bit = 1 - block free; blocks 0-19 - side 0, 20-39 - side 1)
+; and track 40 (header, BAM, directory) -> wtam
+mkbam   lda #<BAMB              ; REU $061900 -> BAMB, 512 bytes
+        sta REU+2
+        lda #>BAMB
+        sta REU+3
+        lda #0
+        sta REU+4
+        sta REU+7
+        sta REU+$0a
+        lda #$19
+        sta REU+5
+        lda #$06
+        sta REU+6
+        lda #2
+        sta REU+8
+        lda #$91
+        sta REU+1
+        ldx #19
+        lda #0
+mb0     sta wtam,x
+        dex
+        bpl mb0
+        lda #<(BAMB+$10)
+        sta n
+        lda #>(BAMB+$10)
+        sta n+1
+        ldx #0                  ; X - track (side 0), X + 1 - side 1
+mb1     cpx #78                 ; track 40 - always
+        beq mb4
+        ldy #3                  ; blocks 0-19
+        lda (n),y
+        ora #$f0
+        dey
+        and (n),y
+        dey
+        and (n),y
+        cmp #$ff
+        beq mb3
+        jsr setb
+mb3     ldy #3                  ; blocks 20-39
+        lda (n),y
+        ora #$0f
+        iny
+        and (n),y
+        iny
+        and (n),y
+        cmp #$ff
+        beq mb5
+        inx
+        jsr setb
+        dex
+        jmp mb5
+mb4     jsr setb
+        inx
+        jsr setb
+        dex
+mb5     clc
+        lda n
+        adc #6
+        sta n
+        bcc mb6
+        inc n+1
+mb6     inx
+        inx
+        cpx #80
+        bne mb7
+        lda #<(BAMB+$110)
+        sta n
+        lda #>(BAMB+$110)
+        sta n+1
+mb7     cpx #NSIDE
+        bne mb1
+        rts
 
 ; ---- D81 in the REU? Header 40/0 at 399360 ($061800) - link to 40/3 and DOS version "D".
 ; The ID and DOS type ($16-$1A) are not checked - groups overwrite them in the directory
@@ -1901,16 +2062,25 @@ ml0     sta wtam,x
         bpl ml0
         sta nrw
         ldx #NSIDE-1
-ml1     lda res,x
+ml1     lda RALL,x
         and #$40
         bne ml9
         dex
         cpx #$ff
         bne ml1
         ldx #0
-ml2     lda res,x
+ml2     lda RALL,x
         beq ml3
         inc nrw
+        jsr setb
+ml3     inx
+        cpx #NSIDE
+        bne ml2
+ml9     lda nrw
+        rts
+
+; ---- track X into wtam (X kept)
+setb    stx tsxv
         txa
         and #7
         tay
@@ -1918,16 +2088,24 @@ ml2     lda res,x
         lsr
         lsr
         lsr
-        stx tsxv
         tax
         lda wtam,x
         ora bitm,y
         sta wtam,x
         ldx tsxv
-ml3     inx
+        rts
+
+; ---- tracks in wtam -> A (Z set - none)
+cntw    lda #0
+        sta cn
+        ldx #0
+cw1     jsr tst
+        beq cw2
+        inc cn
+cw2     inx
         cpx #NSIDE
-        bne ml2
-ml9     lda nrw
+        bne cw1
+        lda cn
         rts
 
 ; ---- Z clear if track X is in wtam (X kept)
@@ -1946,7 +2124,10 @@ tst     stx tsxv
         rts
 bitm    .byt 1, 2, 4, 8, 16, 32, 64, 128
 tsxv     .byt 0
+cn      .byt 0
 nrw     .byt 0                  ; tracks written a second time
+pass    .byt 0                  ; write pass - 0 first, 1 empty tracks (smart, unformatted), 2 errors
+smart   .byt 0                  ; 1 - smart copy (only the tracks with used blocks)
 
 ; tail of a unit (genwr.py C_CHK, C_RDY, C_NEXT) - C64 cycles from the write of the last pair (w)
         .dsb ((((* & $ff) + $5a) >> 8) * (256 - (* & $ff))), $ea  ; (no page cross in utail)
@@ -2043,22 +2224,8 @@ tstop   lda $dc0b
 
 ; ---- write protection - M-R $4001 (CIA port B, bit 6 = 0 - protected; also without a disk).
 ; Carry set and message if protected
-wpchk   jsr cmdopen
-        ldx #0
-wc1     lda wpcmd,x
-        jsr CHROUT
-        inx
-        cpx #6
-        bne wc1
-        jsr CLRCHN
-        ldx #15
-        jsr CHKIN
-        jsr CHRIN
-        sta tmp
-        jsr CLRCHN
-        lda #15
-        jsr CLOSE
-        lda tmp
+wpchk   ldy #0
+        jsr mr1
         and #$40
         bne wc9
         lda #<msgwpr
@@ -2068,7 +2235,29 @@ wc1     lda wpcmd,x
         rts
 wc9     clc
         rts
-wpcmd   .byt "M-R", $01, $40, 1
+
+; ---- M-R of one byte - Y = offset in mrcmd; A = the byte (Z flag of it)
+mr1     sty tmp
+        jsr cmdopen
+        ldx tmp
+        ldy #6
+mr1a    lda mrcmd,x
+        jsr CHROUT
+        inx
+        dey
+        bne mr1a
+        jsr CLRCHN
+        ldx #15
+        jsr CHKIN
+        jsr CHRIN
+        sta tmp
+        jsr CLRCHN
+        lda #15
+        jsr CLOSE
+        lda tmp
+        rts
+mrcmd   .byt "M-R", $01, $40, 1 ; CIA port B of the 1581 (bit 6 = 0 - write protected)
+mrfm    .byt "M-R", $1b, $03, 1 ; fall of the write drive code - 1 if it formatted
 
 ; ---- M-E $0300 on channel 15; CLRCHN (UNLISTEN) starts the drive code, channel stays open
 mecall  jsr cmdopen
@@ -2499,8 +2688,9 @@ msg0    .byt 147, 5, 142, 8, "RFDC1581 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
 msgr    .byt "REU OF AT LEAST 1 MB NEEDED", 13, 0
 msgkf   .byt ", KFF2 ON ", 0
 msgko   .byt 13, "KFF2 FIRMWARE TOO OLD -", 13, "NO SD AND IMAGE FUNCTIONS", 0
-msgcs   .byt 13, "INSERT THE SOURCE DISK", 13, "I = WRITE AN IMAGE (SD OR REU)", 13
-        .byt "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
+msgcs   .byt 13, "INSERT THE SOURCE DISK", 13, "F = FULL COPY, S = SMART (USED TRACKS)", 13
+        .byt "I = WRITE AN IMAGE (SD OR REU)", 13
+        .byt "RUN/STOP = EXIT", 13, 0
 msgnt   .byt 13, "READING NEEDS A PAL C64", 13, 0
 msgrp   .byt 13, "READING ...", 13, 0
 msgct   .byt 13, "INSERT THE TARGET DISK", 13, 0
@@ -2509,6 +2699,9 @@ msgcg   .byt "RUN/STOP = EXIT, OTHER KEY = WRITE", 13, 0
 msgnd   .byt 13, "NO D81 IN THE REU", 13, 0
 msget   .byt "THE D81 HAS ERRORS IN ITS ERROR TABLE -", 13, "THEY ARE NOT WRITTEN.", 13, 0
 msgwp   .byt 13, "WRITING ...", 13, 0
+msgmw   .byt 13, "F = FULL, S = SMART (USED TRACKS)", 13, "RUN/STOP = BACK", 13, 0
+msgfe   .byt 13, "FORMATTING ", 0
+msgfx   .byt " EMPTY TRACKS ...", 13, 0
 msgrw   .byt 13, "REWRITING ", 0
 msgrx   .byt " TRACKS ...", 13, 0
 msgrd   .byt " TRACKS REWRITTEN", 13, 0
@@ -2518,7 +2711,7 @@ msgcn   .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13
         .byt "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
 msgjw   .byt 13, "WRITE IMAGE ", 0
 msgjd   .byt 13, "TO THE DISK IN DRIVE ", 0
-msgjq   .byt 13, 13, "INSERT THE TARGET DISK", 13, "RETURN = WRITE AND VERIFY", 13, "A = ABORT", 13, 0
+msgjq   .byt 13, 13, "INSERT THE TARGET DISK", 13, "F = FULL, S = SMART (USED TRACKS)", 13, "A = ABORT", 13, 0
 msgjm   .byt 13, "PRESS A KEY TO RETURN TO THE KFF2 MENU", 13, 0
 msgjk   .byt 13, 18, "THE JOB'S DRIVE IS THE KFF2", 146, 13, 0
 jmagic  .byt "AUTO"
