@@ -34,7 +34,8 @@ DBUF    = $6c00                 ; one track (5120 bytes, up to $7FFF)
 REU     = $df00
 FIN     = $6bf0                 ; final packet of the write (8 bytes)
 EBUF    = $5600                 ; error table (3200 bytes)
-SB      = $5500                 ; status block of a read track (24 bytes)
+HT      = $5500                 ; headers of a read side (10 x 4 bytes), tail at +40 (4 bytes)
+HL      = $55fc                 ; headers and the tail are received here (end of the page)
 src     = $fb
 n       = $fd
 
@@ -1073,10 +1074,6 @@ rdrun   lda #REL                ; K - the fixed bits of PA2 after the fold
         sta kc1+1
         sta kc2+1
         sta kc3+1
-        sta kc4+1
-        sta kc5+1
-        sta kc6+1
-        sta kc7+1
         lda #<EBUF              ; error table - all 1 (no error)
         sta n
         lda #>EBUF
@@ -1115,7 +1112,7 @@ rw1     dex
         sta side
 sl      jsr recv
         jsr check
-        lda SB+1                ; repeat follows - this one is dropped
+        lda HT+41               ; repeat follows - this one is dropped
         bmi sl
         jsr store
         inc $d020
@@ -1146,13 +1143,15 @@ sl      jsr recv
         jsr CLOSE               ; blocks until the drive is back in the DOS
         jmp tstop
 
-; ---- receive a track - 640 packets to DBUF, 3 packets (status) to SB
+; ---- receive a side - 10 x (512 bytes to DBUF + i * 512, header to HT + 4 * i), tail to HT + 40.
+; Units of 4 bytes - alone (CLK low = ready, FLAG, CLK released, DATA high = time mark) or in a
+; stream - after the last pair DATA low = one more unit follows, at once in the same time (no
+; new time mark), or - when wstep turns the page (data unit 63, 127, the header) - after the next
+; time mark. DATA high = end, the next unit comes alone again.
 recv    lda #>DBUF
         jsr setdb
-        lda #<640
-        sta cnt
-        lda #>640
-        sta cnt+1
+        lda #0
+        sta ws
         ldy #0
 rp      lda $dc0d               ; FLAG off
         lda #$17                ; CLK low - ready
@@ -1161,76 +1160,122 @@ fw      bit $dc0d
         bpl fw
         lda #REL                ; release CLK - the drive drives the pairs
         sta PA2
-dw      bit PA2                 ; end of the lead-in (DATA high) - the time mark
+dw      bit PA2                 ; DATA high - the time mark
         bpl dw
 #include "dly.inc"              ; delay after the time mark (gendly.py, 16 cycles)
-#include "crr.inc"
-        tya
+blk
+#include "crr4.inc"             ; one unit - last sample = t
+        tya                     ; t + 7
         clc
-        adc #8
+        adc #4
+        bit PA2                 ; t + 17 - continuation (DATA low = one more unit)
+        bmi uend
         tay
-        bne rn
-        inc db0+2
-        inc db1+2
-        inc db2+2
-        inc db3+2
-        inc db4+2
-        inc db5+2
-        inc db6+2
-        inc db7+2
-rn      lda cnt
-        bne rn1
-        dec cnt+1
-rn1     dec cnt
-        lda cnt
-        ora cnt+1
-        beq rn2
-        jmp rp
-rn2     lda #REL
+        beq uwrap
+        jmp blk                 ; first sample of the next unit at t + 30
+uwrap   jsr wstep
+        jmp dw
+uend    tay
+        bne ue1
+        jsr wstep
+        lda ws
+        cmp #31
+        beq ue2
+ue1     jmp rp
+ue2     lda #REL
         sta PA2
-        lda cnt+2               ; status packets done?
-        bne rn3
-        inc cnt+2
-        lda #>SB
-        jsr setdb
-        ldy #0
-        lda #3
-        sta cnt
-        jmp rp
-rn3     lda #0
-        sta cnt+2
         rts
+
+; next page - from the tables per step (ws) - data page 2 of the sector, header, next sector...
+; A received header (or the tail) is copied from HL to HT.
+wstep   ldx ws
+        inc ws
+        lda wpg,x
+        sta db0+2
+        sta db1+2
+        sta db2+2
+        sta db3+2
+        ldy wy,x
+        lda wc,x
+        bmi ws9
+        tax
+        lda HL
+        sta HT,x
+        lda HL+1
+        sta HT+1,x
+        lda HL+2
+        sta HT+2,x
+        lda HL+3
+        sta HT+3,x
+ws9     rts
+; step 3i - after page 1 of sector i, 3i+1 - after page 2 (header next), 3i+2 - after the header
+wpg     .byt >(DBUF+1*256), >HL, >(DBUF+2*256), >(DBUF+3*256), >HL, >(DBUF+4*256)
+        .byt >(DBUF+5*256), >HL, >(DBUF+6*256), >(DBUF+7*256), >HL, >(DBUF+8*256)
+        .byt >(DBUF+9*256), >HL, >(DBUF+10*256), >(DBUF+11*256), >HL, >(DBUF+12*256)
+        .byt >(DBUF+13*256), >HL, >(DBUF+14*256), >(DBUF+15*256), >HL, >(DBUF+16*256)
+        .byt >(DBUF+17*256), >HL, >(DBUF+18*256), >(DBUF+19*256), >HL, >HL
+        .byt >HL
+wy      .byt 0, <HL, 0, 0, <HL, 0
+        .byt 0, <HL, 0, 0, <HL, 0
+        .byt 0, <HL, 0, 0, <HL, 0
+        .byt 0, <HL, 0, 0, <HL, 0
+        .byt 0, <HL, 0, 0, <HL, <HL
+        .byt 0
+wc      .byt $ff, $ff, 0, $ff, $ff, 4
+        .byt $ff, $ff, 8, $ff, $ff, 12
+        .byt $ff, $ff, 16, $ff, $ff, 20
+        .byt $ff, $ff, 24, $ff, $ff, 28
+        .byt $ff, $ff, 32, $ff, $ff, 36
+        .byt 40
 
 setdb   sta db0+2
         sta db1+2
         sta db2+2
         sta db3+2
-        sta db4+2
-        sta db5+2
-        sta db6+2
-        sta db7+2
         rts
 
-; ---- markers, checksum (xor over the 5120 bytes) -> ckerr ($01 = wrong)
+; ---- headers ($A5, side, $5A), tail markers, checksum (xor over the 5120 bytes and the 10
+; headers) -> ckerr ($01 = wrong)
 check   lda #0
         sta ckerr
-        lda SB
-        cmp #$5a
-        beq *+5
-        jmp ck9
-        lda SB+23
+        ldx #0
+chh     lda HT,x
         cmp #$a5
-        beq *+5
-        jmp ck9
+        bne chx
+        lda HT+1,x
+        cmp side
+        bne chx
+        lda HT+3,x
+        cmp #$5a
+        bne chx
+        inx
+        inx
+        inx
+        inx
+        cpx #40
+        bne chh
+        lda HT+40
+        cmp #$3c
+        bne chx
+        lda HT+43
+        cmp #$c3
+        bne chx
+        jmp chok
+chx     jmp ck9
+chok
 cks     = n                     ; sum and page of the checksum loop
 ckp     = n+1
 #include "ckl.inc"
-        cmp SB+2
+        ldx #39
+chs     eor HT,x
+        dex
+        bpl chs
+        cmp HT+42
         beq ck8
 ck9     lda #1
         sta ckerr
-        lda #0                  ; wrong status block - no repeat
-        sta SB+1
+        lda #0                  ; wrong tail - no repeat
+        sta HT+41
 ck8     rts
 
 ; ---- store the 10 sectors (in disk order) at their places in the REU, error table, res
@@ -1239,8 +1284,12 @@ store   lda #0
         ldx side
         lda ckerr
         sta res,x
-st1     ldx i
-        lda SB+3,x              ; sector number 1..10
+st1     lda i
+        asl
+        asl
+        tax
+        lda HT+2,x              ; sector number 1..10 (low 4 bits of header byte 2)
+        and #$0f
         sec
         sbc #1
         cmp #10
@@ -1298,13 +1347,11 @@ st2     asl                     ; (n-1) * 2 pages
         sta REU+$0a
         lda #$90
         sta REU+1
-        ldx i                   ; error code of the sector - RNF 2 (20), CRC or lost data 5 (23)
-        lda SB+13,x
+        jsr hstat               ; error code of the sector - RNF 2 (20), CRC or lost data 5 (23)
         ldx side
         ora res,x
         sta res,x
-        ldx i
-        lda SB+13,x
+        jsr hstat
         ora ckerr
         beq st9
         ldy #2
@@ -1330,6 +1377,15 @@ st9     inc i
         beq st10
         jmp st1
 st10    rts
+hstat   lda i                   ; WD status of sector i ($1c bits) from its header
+        asl
+        asl
+        tax
+        lda HT+2,x
+        and #$70
+        lsr
+        lsr
+        rts
 
 ; ======================================================================================
 ; write - K, then all 160 tracks from the REU
@@ -2169,7 +2225,7 @@ bad     .byt 0
 part    .byt 0
 mx      .byt 0
 lastp   .byt 0
-cnt     .byt 0, 0, 0
+ws      .byt 0                  ; page step of recv (wstep)
 ckerr   .byt 0
 i       .byt 0
 pp      .word 0
@@ -2191,9 +2247,9 @@ fdrvend
 #include "txtab.inc"
 rdrv
 #ifdef SLOWREAD
-        .bin 0, 0, "rfr3s.bin"
+        .bin 0, 0, "rfr4s.bin"
 #else
-        .bin 0, 0, "rfr3.bin"
+        .bin 0, 0, "rfr4.bin"
 #endif
 rdrvend
 wdrv

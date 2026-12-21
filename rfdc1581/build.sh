@@ -14,12 +14,13 @@ x() {
     grep -v "Warning - Can't optimize" xa.log || true
     if grep -qi "error" xa.log; then echo "build error: $*" >&2; exit 1; fi
 }
-# read - drive frames (PAL) and the C64 checksum loop / delay
-python3 -I genf3.py 40 78 pal > /dev/null
+# read - drive frames (PAL), the C64 checksum loop / delay, receive of one unit (4 bytes)
+python3 -I genrd.py 40 82 pal > /dev/null
 python3 -I genck.py > /dev/null
 python3 -I gendly.py 16
-x -l rfr3.lab -o rfr3.bin rfr3.a65
-x -DSLOWREAD=1 -l rfr3s.lab -o rfr3s.bin rfr3.a65
+head -n 75 crr.inc > crr4.inc
+x -l rfr4.lab -o rfr4.bin rfr4.a65
+x -DSLOWREAD=1 -l rfr4s.lab -o rfr4s.bin rfr4.a65
 # write - packet routines, NTSC and PAL drive code (the C64 part is the same). NOWP - no
 # packets while writing (a WD1772 needs each byte within 23.5 us; the packets do not leave
 # room), the next side comes during the verify only
@@ -56,6 +57,10 @@ for b in ('rfg', 'rfgn'):
     assert dl['init'] <= 0xb00, (b, hex(dl['init']))
     assert dl['pokce'] - dl['pokcs'] <= 0x18, 'pokc too long'
     assert dl['kcalv'] == 0x303 and dl['kres'] == 0x306, b
+dl = lab('rfr4.lab')            # branches in timed code must not cross a page (+1 cycle)
+for a, b in (('pwc', 'pwce'), ('bdec', 'sbe'), ('sdl', 'sdl')):
+    assert dl[a] >> 8 == (dl[b] + 3) >> 8, ('page', a)
+assert dl['tbuf'] & 3 == 0
 for f in ('rfdc1581', 'rfdc1581-format'):
     l = lab(f + '.lab')
     assert l['progend'] <= 0x5500, (f, hex(l['progend']))
