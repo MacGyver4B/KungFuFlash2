@@ -1,15 +1,15 @@
-; rfr5.a65 - RFDC1581 read, drive side ($0300). Reading and sending interleaved, sides one after
+; rfr5.a65 - RFDC1581 read, drive code ($0300). Reading and sending interleaved, tracks one after
 ; the other without a stop, sectors in any order, empty sectors without data.
-; Reading - per side the sectors in the order they come under the head (the next one not read
+; Reading - per track the sectors in the order they come under the head (the next one not read
 ; yet), each into a free slot of the ring. A sector - byte 0 in a plain loop, 46 frames of 11
 ; bytes (frm, genrd.py - each frame also sends one unit of 4 bytes if the C64 is ready and the
-; send limit gl allows it), the last 5 bytes in a plain loop. After the last sector of a side
-; the next one at once (head / step), the units of the side before go on meanwhile.
-; Ring $1000-$1E1B - 7 slots of 516 bytes - header ($A5, side, flags, $5A - flags = bit 7 empty,
+; send limit gl allows it), the last 5 bytes in a plain loop. After the last sector of a track
+; the next one at once (head / step), the units of the track before go on meanwhile.
+; Ring $1000-$1E1B - 7 slots of 516 bytes - header ($A5, track, flags, $5A - flags = bit 7 empty,
 ; bits 6-4 WD status bits 4-2, bits 3-0 sector) then 512 data bytes; an empty sector (all 0, or
 ; read with an error at last) is the header alone. The send pointer runs through the slots in
-; ring order - up to a stop (end of an empty sector, ring end, end of a side - tail unit $3C,
-; side, xor sum of the side, $C3) the frames may send on their own (gl).
+; ring order - up to a stop (end of an empty sector, ring end, end of a track - tail unit $3C,
+; track, xor sum of the track, $C3) the frames may send on their own (gl).
 ; Bus - a unit = 16 pairs. Alone (frames, the first of a stream) - C64 ready (CLK low), burst
 ; (FLAG), DATA low, DATA high = time mark, pairs, DATA high = end. In a stream DATA low after a
 ; unit = one more follows in the same time; where the C64 turns a page (after a header, after
@@ -94,7 +94,7 @@ rp      = $a0                   ; +1 read pointer of the frames
 rpo     = $a2                   ; +1 the frame before (byte 10 is written one frame later)
 snl     = $a4                   ; send pointer (the unit)
 snh     = $a5
-sum     = $a6                   ; xor of the units of the side sent so far
+sum     = $a6                   ; xor of the units of the track sent so far
 sumn    = $a7
 msk     = $a8
 rdy     = $a9
@@ -211,7 +211,7 @@ ok1     lda #$ff
         lda #1
         sta atl
 
-; ---- one side
+; ---- one track
 nside   ldx #9
         lda #0
 ns0     sta dn+1,x
@@ -263,7 +263,7 @@ sel     lda #0
         ldx m
         jsr nxt
         bcc sl0
-        jmp sdone               ; (none - the side is complete)
+        jmp sdone               ; (none - the track is complete)
 sl0     lda #<154               ; deadline = latest read command - its ID ~2800 cycles before
         ldy #>154               ; the data, 1200 margin. 1 sector on - after the end of a sector
         ldx mode                ; data ~5200 later (1232 cycles), after an ID ~40300 (36300);
@@ -279,7 +279,7 @@ sl7     sta dl
 sla     lda used                ; read it? only with at most TH chunks waiting (pend - the
         clc                     ; sector just read, not in the queue yet) - the bus is slower
         adc pend                ; than the disk; reading on into a full ring would leave the
-        cmp #TH+1               ; last sectors of a side for later revolutions
+        cmp #TH+1               ; last sectors of a track for later revolutions
         bcc sl6
         jsr final               ; no - send up to the deadline
         jsr sendto
@@ -408,7 +408,7 @@ sendto  jsr tnow
         jmp sendto
 st9     rts
 
-; ---- side complete - tail after its last chunk, next side
+; ---- track complete - tail after its last chunk, next track
 sdone   jsr final
         ldx lastq
         lda side
@@ -1137,7 +1137,7 @@ ad6     lda snh
         bcc ad7
 ad5     jsr retire
         jmp adv
-ad7     stx tq                  ; frontier - over full chunks of the same side up to a stop
+ad7     stx tq                  ; frontier - over full chunks of the same track up to a stop
         ldy used
 ad8     lda tailf,x
         bmi ad10

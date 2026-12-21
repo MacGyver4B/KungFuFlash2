@@ -1,0 +1,930 @@
+; rfw.a65 - RFDC1581 write, drive side ($0300, xa). Writes NSIDE tracks (from logical track 1,
+; head 1 first) from the bus to the disk. Started with M-E $0300; kcal ($0303) before.
+; Bus - C64 -> 1581 in units of 4 bytes. The drive starts a unit itself - force load of timer A,
+;   SDR = $FF (fast serial output, CNT -> SRQ -> FLAG of the C64); the C64 sends 16 bit pairs on
+;   CLK and DATA, the drive samples them at fixed times (genwr.py). After a unit the C64 checks
+;   DATA - low (the drive pulls it right after its last sample) = the next unit at once in the
+;   same time (stream), high = it gets ready (CLK low) and waits for the next burst.
+; Per track the C64 sends - header ($A5, mask of the sectors with data - bits 0-7 = sectors 1-8,
+;   bits 0-1 of byte 2 = sectors 9, 10 - $5A), the sectors with data (512 bytes each, in order),
+;   final unit ($5A, x, 0, $A5 - x makes the xor of all bytes of the track 0). Sectors with only
+;   zero bytes are not sent - the drive writes them from ZERO.
+; Receive pointer rxp - 4 bytes per unit; at a page end the next page comes from pmh (index
+;   2 x page + carry), so the sectors of a track go into any free slots (10 slots of 512 bytes
+;   at BUF). The header lands at YP FC, the final unit at YP F8. The frames and the stream may
+;   take gl more units on their own; book sets gl between them (segments - header, data as far
+;   as slots are free, final unit).
+; Disk - own code, WD1772 at $6000. Per track - write sector per sector from the one that passes
+;   (read address), each sector - 2 plain bytes, 46 frames of 11 bytes (fwr, genwr.py - each
+;   frame also takes one unit if the C64 is ready and gl allows it), 4 plain bytes; then verify
+;   (read sector, data not read) while the stream takes the rest of the next track; then the
+;   stream alone until the next track is complete. Unformatted (read address finds nothing) -
+;   the track is formatted with write track first (from then on for every track).
+; Results - RES+n - status of track n (WD bits $1C/$40 of write and verify, bit 0 = check error).
+
+PB      = $4001
+CIAPA   = $4000
+WDC     = $6000
+WDT     = $6001
+WDS     = $6002
+WDD     = $6003
+DDRB    = $4003
+TALO    = $4004
+TAHI    = $4005
+SDR     = $400c
+ICR     = $400d
+CRA     = $400e
+FS      = $20                   ; PB - FSDIR = output (SRQ from CNT, DATA from SP)
+LT      = 7                     ; timer A latch - burst of 8 edges in 128 cycles
+BUF     = $0c00                 ; 10 slots of 512 bytes, up to $1FFF
+; page $0B - every place rxp may point to between book calls is harmless (the frames store 4
+; bytes at rxp even when they take no unit) - final unit at $0B00 (the carry after the last slot
+; goes there, also while no next slot is given), $0B04 after it, the header at $0BF8, $0BFC
+; after it
+FINU    = $0b00
+RES     = $0b08                 ; results (NSIDE bytes)
+OKT     = $0ba8                 ; gl limit - okt[0] = 0, else $ff (64 bytes, built in init)
+ZERO    = $0be8                 ; 16 zero bytes - source of the empty sectors
+HDRU    = $0bf8
+YP      = $0b
+KR      = 11                    ; WD bytes per frame
+; ---- variables - zero page $A0-$F5 (saved to $012A-$017F at the start, back at the end; page 1
+; there is free - the ROM uses $0100-$0110 and $0129, the stack is above $0185)
+tmp     = $a0
+trn     = $a1                   ; track number (0 .. NSIDE-1)
+trk     = $a2                   ; logical track
+curtrk  = $a3
+head    = $a4
+st      = $a5
+secn    = $a6
+first   = $a7
+vsec    = $a8
+vact    = $a9
+racmd   = $aa
+wcnt    = $ab
+ida     = $ac                   ; read address result (6 bytes, up to $B1)
+nexterr = $b2                   ; check error of the next track (from book)
+fmode   = $b3                   ; format mode (a track was not 1581 formatted)
+cmap    = $b4                   ; slot of sector 1-10 of the track written ($FF = empty), $B5-$BE
+nmap    = $bf                   ; ... of the track received, $C0-$C9
+wp      = $ca                   ; write pointer (2)
+rxp     = $cc                   ; receive pointer (2)
+gl      = $ce                   ; units the frames / the stream may take
+rdy     = $cf
+msk     = $d0
+sum     = $d1                   ; xor of all received bytes
+sumn    = $d2
+r0      = $d3
+r1      = $d4
+r2      = $d5
+d0      = $d6                   ; $D6-$D9
+d1      = $d7
+d2      = $d8
+d3      = $d9
+fcnt    = $da
+cv      = $db                   ; PB after the last sample of a stream unit (DATA low = more)
+cvn     = $ef                   ; ... of the next unit
+cvt     = $f0
+acc     = $dc                   ; fraction of the stream loop
+nvf     = $dd                   ; 1 - the stream does not wait for the WD (no verify)
+gr      = $de                   ; gl granted by book
+rst     = $df                   ; receive state - 0 header, 1 data, 2 final unit, 3 all received
+rc      = $e0                   ; tracks received completely
+mcnt    = $e1                   ; sectors with data of the track received
+ma      = $e2                   ; ... slots given so far
+mul     = $e3                   ; units mapped ahead of rxp (16 bit)
+muh     = $e4
+drl     = $e5                   ; data units of the track still to come (16 bit)
+drh     = $e6
+tp      = $e7                   ; last page of the last slot given
+fqr     = $e8                   ; free slot queue - read / write index
+fqw     = $e9
+ocra    = $ea
+oddrb   = $eb
+nerr    = $ec                   ; check error of the track being received
+tmph    = $ee
+pbv     = $f1                   ; PB in the frames - FS, at the end FS + 2
+okt     = OKT
+fq      = $0111                 ; free slots (queue, 16 bytes - page 1 is free there)
+zs      = $012a                 ; saved zero page $A0-$F5 ($56 bytes, up to $017F)
+#ifndef NSIDE
+#define NSIDE 6
+#endif
+
+        * = $0300
+
+start   jmp init                ; the init code lies in page $0B - overwritten later
+kcalv   jmp kcal                ; $0303 - measure K (M-E before the run, back to the DOS)
+kres    .byt 0                  ; $0306 - K, read by the C64 with M-R
+go                              ; (variables set in init)
+rx0     jsr rxtry               ; track 0 complete before the first write
+        lda rc
+        beq rx0
+
+nside   jsr newmap              ; the track received becomes the one to write
+        lda nexterr             ; check error of this track (from the receive)
+        sta st
+        lda trk                 ; seek if needed
+        cmp curtrk
+        beq ns1
+        sta WDD
+        sta curtrk
+        lda #$19                ; seek (h = 1, step rate as the DOS)
+        jsr wdcmd
+        lda #$fc                ; write track with settle (E)
+        bne ns2
+ns1     lda #$f8                ; write track
+ns2     sta racmd
+        lda CIAPA               ; head - PA bit 0 = 0 - head 1
+        and #$fe
+        ldx head
+        bne nh1
+        ora #$01
+nh1     sta CIAPA
+        lda fmode               ; format mode (a track was not 1581 formatted) - format
+        bne nf
+        jsr rdid                ; 1581 format here? Then without format, from the next sector
+        bcs nf1
+        ldx trn                 ; first track of the disk - sector 10 must be there too
+        bne nf2
+        pha
+        jsr rd10
+        pla
+        bcs nf1
+nf2     jsr wsd1
+        jmp ns4
+nf1     inc fmode               ; no (unformatted, MS-DOS, other) - format from now on
+nf      jsr ftrack              ; format the track (write track, filler data)
+        lda #1                  ; then the sectors 1-10 (sector 1 is next after the index)
+        jsr wsd1
+ns4     lda #1                  ; verify from the first sector written, the stream meanwhile
+        ldx first
+        stx vsec
+        sta vact
+        jsr vstart
+        lda #0
+        sta nvf
+vr1     jsr vpoll
+        lda vact
+        beq vr2
+        jsr rxtry
+        jmp vr1
+vr2     lda #1                  ; the stream alone until the next track is complete (or all)
+        sta nvf
+vr4     lda rc
+        cmp #NSIDE
+        beq vr5
+        sec
+        sbc trn
+        cmp #2
+        bcs vr5
+        jsr rxtry
+        jmp vr4
+vr5     ldx trn
+        lda st
+        sta RES,x
+        inx
+        stx trn
+        cpx #NSIDE
+        beq fin
+        lda head                ; next track - head 1 -> head 0 -> next logical track
+        beq nt1
+        lda #0
+        sta head
+        jmp nside
+nt1     lda #1
+        sta head
+        inc trk
+        jmp nside
+
+fin     lda CIAPA
+        and #$bf                ; LED off
+        sta CIAPA
+        lda #$00                ; FSDIR = input, lines released
+        sta PB
+        lda ocra
+        and #$ef
+        sta CRA
+        lda #6                  ; DOS value of timer A
+        sta TALO
+        lda #0
+        sta TAHI
+        lda oddrb
+        sta DDRB
+        lda ICR
+        ldx #$55                ; zero page $A0-$F5 back
+fz      lda zs,x
+        sta $a0,x
+        dex
+        bpl fz
+        cli
+        rts
+
+; ---- the map of the received track becomes the one to write
+newmap  ldx #9
+nm1     lda nmap,x
+        sta cmap,x
+        dex
+        bpl nm1
+        rts
+
+; ---- one stream run if the C64 is ready and there is something to take
+rxtry   jsr book
+        lda gl
+        beq rxn
+        cmp #32                 ; a stream at most 31 units - the C64 clock may be off 100 ppm,
+        bcc rx1                 ; the loop follows the nominal one
+        lda #31
+        sta gl
+        sta gr
+rx1
+        lda PB                  ; C64 ready (CLK low)?
+        and #$04
+        beq rxn
+        jmp sbst                ; (ends with rts at sexit)
+rxn     rts
+
+; ---- book - units taken since the last book (gr - gl), segment state, slots, new gl
+book    lda gr
+        sec
+        sbc gl
+        sta tmp                 ; units taken
+        ldx rst
+        bne bk1
+        lda tmp                 ; header expected
+        beq bk8
+        jsr header
+        jmp bk8
+bk1     dex
+        bne bk5
+        lda mul                 ; data - mapped and remaining less the units taken
+        sec
+        sbc tmp
+        sta mul
+        bcs bk2
+        dec muh
+bk2     lda drl
+        sec
+        sbc tmp
+        sta drl
+        bcs bk3
+        dec drh
+bk3     ora drh             ; data complete - the final unit next (rxp is there - the carry
+        bne bk8                 ; of the last slot goes to FINU)
+        lda #2
+        sta rst
+        bne bk8
+bk5     dex
+        bne bk8
+        lda tmp                 ; final unit
+        beq bk8
+        jsr final
+bk8     lda rst                 ; slots for the data of the track received
+        cmp #1
+        bne bk10
+        lda ma
+        cmp mcnt
+        bcs bk10
+        lda fqr
+        cmp fqw
+        beq bk10
+        jsr alloc
+        jmp bk8
+bk10
+        lda #0                  ; new gl
+        ldx rst
+        beq bk11                ; header - one unit, if a track is still to come
+        dex
+        beq bk12
+        dex
+        bne bk13                ; (3 - nothing)
+        lda #1                  ; final unit
+        bne bk13
+bk11    lda rc                  ; (not more than one track ahead of the one written - its map
+        cmp #NSIDE              ; must wait for newmap)
+        bcs bk13
+        ldx trn
+        inx
+        cpx rc
+        lda #0
+        bcc bk13
+        lda #1
+        bne bk13
+bk12    lda muh                 ; data - as far as mapped, at most 63
+        bne bk14
+        lda mul
+        cmp #64
+        bcc bk13
+bk14    lda #63
+bk13    sta gl
+        sta gr
+        rts
+
+; ---- header at HDRU - the map of the next track (checked with the whole track at the final unit)
+header  lda #0
+        sta nerr
+        sta mcnt
+        sta ma
+        sta mul
+        sta muh
+        lda HDRU+1
+        sta tmp
+        lda HDRU+2
+        and #3
+        sta tmph
+        ldx #0                  ; sector x+1 - nmap $FF (empty) or $FE (data)
+hd2     lsr tmph
+        ror tmp
+        bcc hd3
+        inc mcnt
+        lda #$fe                ; data, no slot yet
+        bne hd4
+hd3     lda #$ff
+hd4     sta nmap,x
+        inx
+        cpx #10
+        bne hd2
+        lda mcnt                ; data units - 128 per sector
+        lsr
+        sta drh
+        lda #0
+        ror
+        sta drl
+        ora drh
+        bne hd5
+        lda #<FINU              ; no data - the final unit next
+        sta rxp
+        lda #>FINU
+        sta rxp+1
+        lda #2
+        sta rst
+        rts
+hd5     lda #1
+        sta rst
+        rts
+
+; ---- final unit at FINU - $5A, x, 0, $A5 - the xor of all bytes of the track (header to here) 0
+final   lda sum
+        beq fi1
+        lda #1
+        sta nerr
+fi1     lda nerr                ; result of the track received
+        sta nexterr
+        lda rc                  ; the last track - DATA low from now on (the frames too), so
+        cmp #NSIDE-1            ; the C64's CLOSE waits until the DOS takes over
+        bne fi2
+        lda #FS+$02
+        sta pbv
+        sta PB
+fi2
+        lda #<HDRU              ; the header of the next track next
+        sta rxp
+        lda #>HDRU
+        sta rxp+1
+        inc rc
+        lda #0
+        sta rst
+        sta sum                 ; (a check error does not carry over)
+        rts
+
+; ---- a slot for the next sector with data of the track received
+alloc   ldx fqr
+        lda fq,x
+        pha
+        inx
+        txa
+        and #15
+        sta fqr
+        ldy #$ff                ; the first sector with data and no slot yet
+al0     iny
+        ldx nmap,y
+        inx
+        inx
+        bne al0
+        pla
+        sta nmap,y
+        asl                     ; first page of the slot
+        adc #>BUF
+        sta tmp
+        lda mul                 ; nothing mapped ahead - rxp there at once; else the page
+        ora muh                 ; change from the slot before
+        bne al1
+        lda #0
+        sta rxp
+        lda tmp
+        sta rxp+1
+        jmp al2
+al1     lda tp
+        asl
+        tax
+        lda tmp
+        sta pmh+1,x
+al2     ldx tmp
+        inx
+        stx tp
+        txa                     ; the carry of this slot to FINU (page $0B - harmless) until
+        asl                     ; a next slot is given (the last one - the final unit)
+        tax
+        lda #>FINU
+        sta pmh+1,x
+        lda mul
+        clc
+        adc #128
+        sta mul
+        bcc al3
+        inc muh
+al3     inc ma
+        rts
+
+; ---- a slot is free again (A)
+freesl  ldx fqw
+        sta fq,x
+        inx
+        txa
+        and #15
+        sta fqw
+        rts
+
+; ---- write the track in BUF - from sector A on, all 10
+wsd1    sta secn
+        sta first
+wsec    jsr wsone
+        ldx secn
+        inx
+        cpx #11
+        bne ws1
+        ldx #1
+ws1     stx secn
+        cpx first
+        bne wsec
+        rts
+
+; ---- write sector secn - 3 plain bytes, 46 frames, 3 plain bytes; the slot is free afterwards.
+; 3 plain bytes - the frames start at 3 + 11k, frame 23 at 256 - so lda (wp),y never crosses a
+; page (that would cost a cycle in every WD write after the crossing)
+wsone   ldx secn
+        stx WDS
+        lda cmap-1,x
+        bmi wse
+        asl
+        adc #>BUF
+        sta wp+1
+        lda #0
+        sta wp
+        lda #KR
+        bne ws2
+wse     lda #<ZERO              ; empty - all bytes from ZERO, the pointer stays
+        sta wp
+        lda #>ZERO
+        sta wp+1
+        lda #0
+ws2     sta wadd+1
+        jsr book
+        lda #46
+        sta fcnt
+        lda #$a8                ; write sector (h = 1)
+        sta WDC
+        jsr dly
+        ldy #0
+wb0     lda WDC                 ; bytes 0-2
+        lsr
+        bcc wsx
+        lsr
+        bcc wb0
+        lda (wp),y
+        sta WDD
+        iny
+        cpy #3
+        bne wb0
+        lda wadd+1
+        beq pwc
+        lda #3
+        sta wp
+        jmp pwc
+pmiss   lda #$04                ; a DRQ missed - lost data
+        ora st
+        sta st
+        jmp wsx
+fend0   ldy #0                  ; bytes 509-511
+fe1     lda WDC
+        lsr
+        bcc wsx
+        lsr
+        bcc fe1
+        lda (wp),y
+        sta WDD
+        iny
+        cpy #3
+        bne fe1
+wsx     lda WDC                 ; until the end of the command
+        lsr
+        bcs wsx
+        lda WDC
+        and #$5c                ; WP, RNF, CRC, LD
+        ora st
+        sta st
+        ldx secn
+        lda cmap-1,x
+        bmi wsy
+        jsr freesl
+wsy     rts
+
+pwc     lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        lda WDC
+        and #$02
+        bne fwr0
+        jmp pmiss
+pwce
+fwr0
+#include "fwr.inc"
+fend    jmp fend0
+
+; ---- stream (genwr.py) - sbst ... sexit
+#include "fst.inc"
+sexit   rts
+#include "fdl.inc"
+
+; ---- read address (with settle after a seek) - C clear and A = the sector after the ID passing if
+; it is a 1581 ID (track, side - head 1 = 0, sector 1-10, size 2), else C set
+rdid    lda racmd               ; write track $F8/$FC -> read address $C8/$CC
+        and #$cf
+        sta WDC
+        jsr dly
+        ldx #0
+ra1     lda WDC
+        lsr
+        bcc ra2
+        lsr
+        bcc ra1
+        lda WDD
+        cpx #6
+        bcs ra1
+        sta ida,x
+        inx
+        bne ra1
+ra2     lda WDC                 ; RNF, CRC
+        and #$18
+        bne rdx
+        lda ida
+        cmp trk
+        bne rdx
+        lda head
+        eor #1
+        cmp ida+1
+        bne rdx
+        lda ida+3
+        cmp #2
+        bne rdx
+        lda ida+2
+        beq rdx
+        cmp #11
+        bcs rdx
+        cmp #10                 ; next sector (10 -> 1)
+        bcc ra3
+        lda #0
+ra3     adc #1                  ; (C clear)
+        clc
+        rts
+rdx     sec
+        rts
+
+; ---- first track only (after rdid found a 1581 ID) - the IDs up to sector 10, at most 12 (more
+; than one turn). C clear if found, else C set (format) - a disk with 9 sectors (MS-DOS, Atari
+; ST) has the right size but no sector 10.
+rd10    lda #12
+        sta tmp
+        lda racmd               ; the settle is done - the next read addresses without it
+        and #$fb
+        sta racmd
+r10a    lda ida+2
+        cmp #10
+        beq r10ok
+        dec tmp
+        beq r10no
+        jsr rdid
+        bcc r10a
+        rts
+r10no   sec
+        rts
+r10ok   clc
+        rts
+
+; ---- format the track with write track - filler data ($00), so no control bytes in it; the data
+; follow with write sector. Layout as the 1581 (and VICE) - gap 32 x $4E; per sector 12 x 0,
+; 3 x $F5, $FE, track, side, sector, 2, $F7, 22 x $4E, 12 x 0, 3 x $F5, $FB, 512 data, $F7,
+; 35 x $4E; then $4E up to the index (the WD ends the command there).
+ftrack  lda racmd               ; write track ($F8, after a seek $FC - settle)
+        sta WDC
+        jsr dly
+        ldx #32
+        lda #$4e
+        jsr wrun
+        bcs fsx
+        lda #1
+        sta secn
+fs2     ldx #12
+        lda #0
+        jsr wrun
+        ldx #3
+        lda #$f5
+        jsr wrun
+        lda #$fe
+        jsr wb
+        lda trk
+        jsr wb
+        lda head                ; side field - head 1 = 0, head 0 = 1
+        eor #1
+        jsr wb
+        lda secn
+        jsr wb
+        lda #2
+        jsr wb
+        lda #$f7
+        jsr wb
+        ldx #22
+        lda #$4e
+        jsr wrun
+        ldx #12
+        lda #0
+        jsr wrun
+        ldx #3
+        lda #$f5
+        jsr wrun
+        lda #$fb
+        jsr wb
+        ldx #0                  ; 512 x filler
+        lda #0
+        jsr wrun
+        ldx #0
+        lda #0
+        jsr wrun
+        lda #$f7
+        jsr wb
+        ldx #35
+        lda #$4e
+        jsr wrun
+        bcs fsx
+        inc secn
+        lda secn
+        cmp #11
+        bne fs2
+fs5     lda #$4e                ; up to the index
+        jsr wb
+        bcc fs5
+fsx     lda WDC
+        and #$44                ; WP, lost data
+        ora st
+        sta st
+        rts
+
+; ---- X times byte A to the WD (carry set = command ended)
+wrun    stx wcnt
+        tax
+wr0     lda #2
+wr1     bit WDC
+        bne wr3
+        bit WDC
+        bne wr3
+        lda WDC
+        lsr
+        bcs wr0
+        sec
+        rts
+wr3     stx WDD
+        dec wcnt
+        bne wr0
+        clc
+        rts
+
+; ---- byte A to the WD at the next DRQ; carry set = not busy any more (X changed)
+wb      tax
+wb0f    lda #2
+wb1     bit WDC
+        bne wb2
+        bit WDC
+        bne wb2
+        lda WDC
+        lsr
+        bcs wb0f
+        sec
+        rts
+wb2     stx WDD
+        clc
+        rts
+
+; ---- verify - start the read of vsec (status valid after the wait); vpoll - the next one when the
+; WD is not busy
+vstart  lda vsec
+        sta WDS
+        lda #$88                ; read sector (h = 1), data not read
+        sta WDC
+        ldx #30                 ; ~75 us
+vs1     dex
+        bne vs1
+        rts
+vpoll   lda vact
+        beq vp9
+        lda WDC
+        lsr
+        bcs vp9                 ; busy
+        lda WDC
+        and #$18                ; CRC, RNF
+        ora st
+        sta st
+        ldx vsec
+        inx
+        cpx #11
+        bne vp2
+        ldx #1
+vp2     stx vsec
+        cpx first
+        beq vp3
+        jmp vstart
+vp3     lda #0
+        sta vact
+vp9     rts
+
+; ---- command A, wait until not busy, A = status
+wdcmd   sta WDC
+        jsr dly
+wc1     lda WDC
+        lsr
+        bcs wc1
+        lda WDC
+        rts
+
+dly     ldy #8
+dl1     dey
+        bne dl1
+        rts
+
+pmt     .dsb $40 - $16, 0       ; page after a page end (index 2 x page + carry, pages $0B-$1F)
+pmh     = pmt - $16
+codeend
+
+; ---- init - runs once at the start; lies in page $0B (results etc. come later)
+        .dsb $0b00 - *, 0       ; error here = the code has grown into page $0B
+init    sei
+        cld
+        ldx #$55                ; save zero page $A0-$F5
+iz2     lda $a0,x
+        sta zs,x
+        dex
+        bpl iz2
+        ldx #$55                ; variables 0
+        lda #0
+iz      sta $a0,x
+        dex
+        bpl iz
+        lda CRA
+        sta ocra
+        lda DDRB
+        sta oddrb
+        ora #FS
+        sta DDRB
+        lda #FS                 ; lines released
+        sta PB
+        lda #LT                 ; timer A runs all the time, latch LT
+        sta TALO
+        lda #0
+        sta TAHI
+        lda #$51
+        sta CRA
+        lda #$ff                ; shift $FF once - SP = 1, DATA not pulled by SP
+        sta SDR
+        ldx #0
+cs1     dex
+        bne cs1
+        lda CIAPA
+        and #$fb                ; motor on
+        ora #$40                ; LED
+        sta CIAPA
+        lda #$09                ; restore (h = 1, step rate as the DOS)
+        jsr wdcmd
+        lda #1
+        sta head
+        lda #$ff
+        sta curtrk              ; no track sought yet
+        ldx #$3f                ; tables - okt, pmh (no carry - the same page; carry - from the first
+g1      lda #$ff                ; page of a slot the second, else page $0B)
+        sta OKT,x
+        cpx #$16
+        bcc g1a
+        txa
+        lsr                     ; A = page, C = carry
+        bcc g1b
+        tay
+        and #1                  ; slots start on even pages ($0C, $0E ..)
+        bne g1c
+        iny                     ; first page - the second
+        tya
+        bne g1b
+g1c     lda #>FINU              ; second page (or $0B) - page $0B
+g1b     sta pmh,x
+g1a     dex
+        bpl g1
+        lda #0
+        sta OKT
+        ldx #15
+g2      sta ZERO,x
+        dex
+        bpl g2
+        ldx #9                  ; all slots free
+g3      txa
+        sta fq,x
+        dex
+        bpl g3
+        lda #10
+        sta fqw
+        lda #<HDRU              ; the first unit - header of track 0
+        sta rxp
+        lda #>HDRU
+        sta rxp+1
+        lda #1
+        sta nvf
+        lda #FS
+        sta pbv
+        jmp go
+; ---- kcal - started by M-E $0303 before the run - the level of the lines with all of them
+; released, folded like the samples of a byte (K). The C64 sends with tables that are XORed
+; with K, so the drive needs no correction. Back to the DOS like fin
+kcal    sei
+kc0     bit PB                  ; the M-E runs while ATN is still active (UNLISTEN) - wait
+        bmi kc0                 ; until ATN is released and the C64 releases CLK too
+        ldy #8                  ; ~5 ms
+kc3     dex
+        bne kc3
+        dey
+        bne kc3
+        lda CRA
+        sta kocra
+        lda DDRB
+        sta koddrb
+        ora #FS
+        sta DDRB
+        lda #FS+$02
+        sta PB
+        lda #LT
+        sta TALO
+        lda #0
+        sta TAHI
+        lda #$51
+        sta CRA
+        lda #$ff                ; SP = 1 as in the run
+        sta SDR
+        ldx #0
+kc1     dex
+        bne kc1
+        lda #FS                 ; all lines released
+        sta PB
+        ldx #40
+kc2     dex
+        bne kc2
+        lda PB
+        sta kres
+        asl
+        eor kres
+        asl
+        asl
+        asl
+        eor kres
+        asl
+        eor kres
+        sta kres
+        lda #$00                ; back as fin does
+        sta PB
+        lda kocra
+        and #$ef
+        sta CRA
+        lda #6
+        sta TALO
+        lda #0
+        sta TAHI
+        lda koddrb
+        sta DDRB
+        lda ICR
+        cli
+        rts
+kocra   .byt 0
+koddrb  .byt 0
+initend
