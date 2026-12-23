@@ -1056,3 +1056,20 @@ mfset   lda ntr
 mfs1    stx ffrc
         rts
 #endif
+
+#ifdef FWAIT
+; test build - before a format block (bit 7) the drive stands on the track; wait about
+; FWAIT x 1.3 ms more before sending, so the head has settled before the drive formats
+; (SpeedDOS settles only 2 IRQs after stepping). Same length in k3fmt (jsr + 2 nop).
+fwt     bit PA2                 ; ready
+        bvc fwt
+        lda pbuf
+        bpl fwt9
+        ldy #FWAIT
+fwt1    ldx #0
+fwt2    dex
+        bne fwt2
+        dey
+        bne fwt1
+fwt9    rts
+#endif

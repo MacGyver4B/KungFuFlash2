@@ -42,9 +42,10 @@ python3 -I mktab.py > /dev/null         # tables.bin
 python3 -I mkw.py > /dev/null           # sendtab.bin, wtab.inc
 
 # C64 programs (the copier contains the format part, built with -DKOPIE)
-if [ -n "$MITFMT" ]; then                       # test build - format in the write job (2.c7)
+if [ -n "$MITFMT" ]; then                       # test build - format in the write job (2.c7),
+                                                # FWAIT=n - wait n x 1.3 ms before each format
 x -DKOPIE=1 -o kfmt.bin format.a65
-x -DMITFMT=1 -l rfdc1541.lab -o rfdc1541.prg copy.a65
+x -DMITFMT=1 ${FWAIT:+-DFWAIT=$FWAIT} -l rfdc1541.lab -o rfdc1541.prg copy.a65
 else
 x -DKOPIE=1 -DKFORMAT=1 -o kfmt.bin format.a65   # own format pass (no format in the write job)
 x -l rfdc1541.lab -o rfdc1541.prg copy.a65
