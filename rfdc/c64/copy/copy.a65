@@ -631,6 +631,7 @@ mk2     lda rmap,y
         sta $d021
         jsr bump                ; head against the stop (DOS job $C0) - known position
         jsr acron               ; VIA2 port A latch on (see acron)
+        jsr fstep               ; faster DOS IRQ - only with the CBM step values
         lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
         jsr jobstart
         sei
@@ -864,6 +865,33 @@ mrd1    lda mrcmd,y
         pla
         rts
 mrcmd   .byt $4d, $2d, $52, 0, 0, 1
+
+; --- Step rate. The DOS IRQ every 8.2 ms ($1C07 = $20, as TransWarp) instead of 15 ms saves
+; ~53 ms per track (stepping and job start). $1C07 is also the base of the step time
+; ($1C07 - $5F). SpeedDOS steps faster itself ($5F = $14 instead of 4, settle 2 IRQs instead
+; of 5) - both together give ~3 ms per step, too fast for the mechanics. So only with the
+; CBM values in the ROM ($F2AD - start value of $5F = 4, $FA48 - settle 5); SpeedDOS and
+; any unknown DOS keep their own step rate. Set again after every restart of the 1541.
+fstep   lda #$ad
+        ldx #$f2
+        jsr mrd
+        cmp #4
+        bne fst9
+        lda #$48
+        ldx #$fa
+        jsr mrd
+        cmp #5
+        bne fst9
+        jsr chk15
+        ldy #0
+fst1    lda stepcmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne fst1
+        jmp CLRCHN
+fst9    rts
+stepcmd .byt $4d, $2d, $57, $07, $1c, 1, $20
 pjt     .byt 0
 
 jobstart sta jobtrk+6

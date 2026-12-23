@@ -154,6 +154,7 @@ mw47    lda w3bin+1280,x
         lda #$07                ; all lines released - drive calibrated
         sta PA2
         jsr acron               ; VIA2 port A latch on (copy.a65)
+        jsr fstep               ; faster DOS IRQ - only with the CBM step values (copy.a65)
         lda #1                  ; enter the job - track 1 (copy.a65 jobstart)
         jsr jobstart
         sei
