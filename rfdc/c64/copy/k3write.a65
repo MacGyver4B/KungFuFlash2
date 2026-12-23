@@ -950,6 +950,13 @@ vw2     ldx ivj
         beq vw3
         txa
         jsr prdec
+#ifdef VCNT
+        lda #":"                ; test build - sectors not confirmed on that track
+        jsr CHROUT
+        ldx ivj
+        lda vbad,x
+        jsr prdec
+#endif
         lda #32
         jsr CHROUT
 vw3     inc ivj
