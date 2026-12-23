@@ -34,10 +34,15 @@ wphase  jsr lesbar              ; screen on, readable colours, message
         sta wabort
         lda ntr                 ; own format pass up to the last track of the image
         sta KLAST
+#ifndef MITFMT
         cmp #40                 ; 40 tracks - always format (the target usually has no
         lda eflag               ; headers on 36-40, "keep headers" applies only to 1-35)
         bcc wm00
         ora #1
+#else
+        lda eflag               ; (with jsr mfset below the same length as without MITFMT -
+        .dsb 3, $ea             ; the timed code keeps its place)
+#endif
 wm00    ora autoz               ; job - target already inserted ($80, only the first time)
         ldx #0
         stx autoz
@@ -46,7 +51,11 @@ wm00    ora autoz               ; job - target already inserted ($80, only the f
         lda #1
         sta wabort
         rts
-wm0     lda eflag               ; ffrc stays 0 - KZIEL formats in its own pass. The write part is
+wm0
+#ifdef MITFMT
+        jsr mfset               ; test build - format in the write job (end of the file)
+#endif
+        lda eflag               ; ffrc stays 0 - KZIEL formats in its own pass. The write part is
                                 ; always "exact" - track 1 with another ID
                                 ; than the source is formatted again track by track (the compare
         sta eflsav              ; bytes of the blocks contain the header checksum, i.e. the ID -
@@ -1035,4 +1044,15 @@ zw1     ldx zt
 zt      .byt 0
 ztlo    .dsb 42, 0
 zthi    .dsb 42, 0
+#endif
+
+#ifdef MITFMT
+; test build - format in the write job (as up to 2.c7) for another ID (X = 1 from KZIEL)
+; and always with 40 tracks (the target usually has no headers on 36-40)
+mfset   lda ntr
+        cmp #40
+        bne mfs1
+        ldx #1
+mfs1    stx ffrc
+        rts
 #endif
