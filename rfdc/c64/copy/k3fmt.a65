@@ -267,8 +267,14 @@ fs3     stx fbi                 ; byte i - phase i mod 3, q i div 3
 fsnd    lda ntrk                ; next track (only for "format only")
         sta pbuf+214
         jsr scroff              ; screen off (track 1)
+#ifndef FWAIT
 wf3     bit PA2                 ; ready
         bvc wf3
+#else
+        jsr fwt                 ; ready, then wait (test build, end of k3write)
+        nop
+        nop
+#endif
         ldy #0                  ; 72 marks with 3 bytes, mark k = pbuf[k], [72+k], [144+k]
         ldx pbuf                ; (the drive stores them in stripes - linear again there)
         lda pbuf+72
