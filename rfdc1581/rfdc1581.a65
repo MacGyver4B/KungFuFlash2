@@ -676,7 +676,7 @@ ct6a    lda #<msgcd
         ldy #>msgcd
         jsr prs
         lda autom
-        bne jend
+        bne jnext
 ct6b    lda #<msgcn             ; as RFDC - another copy, (N new source), S save
         ldy #>msgcn
         jsr prs
@@ -702,6 +702,17 @@ ct9a    cmp #" "                ; another copy - the disk is inserted
         bne ct7
         jmp ct4
 
+; ---- after a job - space another disk (no further question), RUN/STOP back to the KFF2 menu
+jnext   lda #<msgjn
+        ldy #>msgjn
+        jsr prs
+jn1     jsr waitkey
+        cmp #3
+        bne jn2
+        jmp quit
+jn2     cmp #" "
+        bne jn1
+        jmp ct4
 ; ---- end of a job - a key, back to the KFF2 menu
 jend    lda #<msgjm
         ldy #>msgjm
@@ -712,8 +723,9 @@ jend    lda #<msgjm
 ; ======================================================================================
 ; Write job from the KFF2 menu (SHIFT+RETURN on .D81, "Write to disk (RFDC1581)")
 ; The firmware has loaded the D81 into the REU and left the job at $0C9000 - "AUTO",
-; drive, length of the name, name. RFDC1581 only asks for the target disk (RETURN
-; write, A abort), writes, shows the result and returns to the KFF2 menu with R-M.
+; drive, length of the name, name. RFDC1581 only asks for the target disk (space - the
+; disk is inserted, write at once, smart by the BAM; RUN/STOP back), writes, shows the
+; result, offers another disk with space and returns to the KFF2 menu with R-M.
 jobrd   lda #$91                ; get the job
         jsr jdma
         ldx #3
@@ -775,12 +787,12 @@ au2     lda #<msgjd
         jsr prs
 au3     jsr waitkey
         and #$7f
-        cmp #3                  ; RUN/STOP as A
+        cmp #3                  ; RUN/STOP - back to the KFF2 menu
         beq au9
-        cmp #"A"
-        beq au9
-        jsr fsk                 ; F - full, S - smart
-        bcs au3
+        cmp #" "                ; space - the disk is inserted, start at once (one confirmation)
+        bne au3
+        lda #1                  ; the fastest way - smart (tracks used in the BAM of the image)
+        sta smart
         jmp ct4
 au9     jmp quit
 
@@ -2823,7 +2835,9 @@ msgcn   .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13
         .byt "N = NEW SOURCE", 13, "RUN/STOP = EXIT", 13, 0
 msgjw   .byt 13, "WRITE IMAGE ", 0
 msgjd   .byt 13, "TO THE DISK IN DRIVE ", 0
-msgjq   .byt 13, 13, "INSERT THE TARGET DISK", 13, "F = FULL, S = SMART (USED TRACKS)", 13, "A = ABORT", 13, 0
+msgjq   .byt 13, 13, "INSERT THE TARGET DISK", 13, "SPACE = START", 13, "RUN/STOP = BACK TO THE KFF2 MENU", 13, 0
+msgjn   .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13
+        .byt "RUN/STOP = BACK TO THE KFF2 MENU", 13, 0
 msgjm   .byt 13, "PRESS A KEY TO RETURN TO THE KFF2 MENU", 13, 0
 msgjk   .byt 13, 18, "THE JOB'S DRIVE IS THE KFF2", 146, 13, 0
 jmagic  .byt "AUTO"
