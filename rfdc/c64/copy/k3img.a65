@@ -543,3 +543,24 @@ smi2    lda used,x
         bpl smi2
 smi9    rts
 ucp     .dsb 41, 0
+
+; --- bump before reading only if the DOS does not know the head position (I0 of the source
+; failed, or after writing) - otherwise the read job steps from where the DOS stands
+rbump   lda needb
+        beq rb9
+        lda #0
+        sta needb
+        jmp bump
+rb9     rts
+needb   .byt 1
+; --- DOS IRQ rate back to the value after power-on ($1C07 = $3A, CBM, 1541-II and SpeedDOS) -
+; fstep sets $20 on CBM ROMs; a bump with the fast IRQ hammers the head against the stop
+irqn    jsr chk15
+        ldy #0
+irq1    lda irqcmd,y
+        jsr CHROUT
+        iny
+        cpy #7
+        bne irq1
+        jmp CLRCHN
+irqcmd  .byt $4d, $2d, $57, $07, $1c, 1, $3a

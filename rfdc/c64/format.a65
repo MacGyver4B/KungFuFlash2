@@ -396,11 +396,15 @@ kxt     .byt 0
 kcb     .dsb 64, 0
 ksid    jsr dcmd
         .byt "I0", 0
+        lda dst                 ; C = 1 - I0 failed (track 18 not found at once) - the copier
+        pha                     ; bumps before reading only then
         jsr rdid
         lda buf
         sta id1
         lda buf+1
         sta id2
+        pla
+        cmp #1
         rts
 rdid    lda #<$0012             ; ID of the disk after I0 ($12/$13) -> buf
         sta dad
@@ -571,28 +575,8 @@ st7     jsr zeit
         sta t0
         stx t0+1
 #ifdef KOPIE
-        jsr dcmd                ; formatted? (I0 reads the BAM)
-        .byt "I0", 0
-        lda dst                 ; unformatted (or unreadable)
-#ifdef KFORMAT
-        bne kz5u                ; own format pass, only the format module measures the speed
-#else
-        bne kz5n                ; format in the write job, nominal speed (no headers)
-#endif
-        lda kforce
-        bne kz5
-        jsr rdid                ; another ID than the source -> quick format (source ID);
-        lda buf                 ; the blocks are found by the header checksum
-        cmp id1
-        bne kz5
-        lda buf+1
-        cmp id2
-        bne kz5
-        jsr prt
-        .byt "TARGET HAS THE SOURCE ID - KEEP HEADERS", 13, 0
-        ldx #0                  ; X = 0 - keep the headers
-        clc
-        rts
+        jmp kz5                 ; always format - no I0, no comparison of the ID (decision
+                                ; 24.12. - the target has another ID almost always)
 #ifndef KFORMAT
 ; Format in the write job - the drive formats every track directly before writing
 ; (one revolution, headers with the source ID), no separate pass.
@@ -606,11 +590,6 @@ kz5     jsr prt
         jsr prt
         .byt ")", 13, 0
         ldx #1
-        clc
-        rts
-kz5n    jsr prt
-        .byt "UNFORMATTED - FORMAT WHILE WRITING", 13, 0
-        ldx #2                  ; X = 2 - no headers, the revolution is not measured
         clc
         rts
 #else

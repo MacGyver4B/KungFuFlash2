@@ -249,7 +249,10 @@ pq5     lda #35                 ; read the disk - 35 tracks (probe for 40 tracks
         sta bflag
 #endif
         jsr tstart              ; time of reading (with source ID and BAM)
-        jsr KSID                ; source ID (for formatting the target)
+        jsr KSID                ; source ID (for formatting the target), C = I0 failed
+        lda #0
+        rol
+        sta needb               ; bump before reading only if track 18 was not found
         jsr p36                 ; 40 tracks? (headers with track 36)
         bcc pq5a
         lda #40
@@ -630,7 +633,7 @@ mk2     lda rmap,y
         sta $d020
         lda #0
         sta $d021
-        jsr bump                ; head against the stop (DOS job $C0) - known position
+        jsr rbump               ; bump only if needed (needb, k3img)
         jsr acron               ; VIA2 port A latch on (see acron)
         jsr fstep               ; faster DOS IRQ - only with the CBM step values
         lda rdstart             ; enter the job (track in $0A, then job $E0 in $02)
@@ -819,7 +822,8 @@ pp2     lda #$ff
 ; not rely on the head position the DOS remembers - after an unformatted disk or a
 ; head that is slightly off, the DOS would step from a wrong position. Waits until
 ; the job is done (at most ~4 s, the bump itself takes about 1 s).
-bump    jsr chk15               ; $22 = 0 first - SpeedDOS steps out only as far as $22 says
+bump    jsr irqn                ; DOS IRQ rate as after power-on (k3img)
+        jsr chk15               ; $22 = 0 first - SpeedDOS steps out only as far as $22 says
         ldy #0                  ; (CBM DOS always 92 half steps), 0 means the full 44 tracks
 bz1     lda z22cmd,y
         jsr CHROUT

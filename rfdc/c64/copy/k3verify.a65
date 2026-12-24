@@ -23,7 +23,9 @@ vm1     lda msgv,x
         jsr CHROUT
         inx
         bne vm1
-vm2     lda #0
+vm2     lda #1                  ; after writing the drive restarted - bump before reading
+        sta needb
+        lda #0
         sta vretry
         ldx #35                 ; check used tracks only
 vm0     lda used,x
