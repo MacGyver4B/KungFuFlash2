@@ -978,12 +978,7 @@ cpyop   cpy #0
 #ifdef ZEIT
 msgt    .byt "RFDC1541-ZEIT (TIME PER TRACK, 10 MS)", 13, 13, 0
 #else
-#ifdef DIAG
-msgt    .byt "RFDC1541 - REU FAST DISKCOPY ", STAMP, 13
-        .byt "DIAG: READ TIMEOUT 5 S PER TRACK", 13, 13, 0
-#else
 msgt    .byt "RFDC1541 - REU FAST DISKCOPY ", STAMP, 13, 13, 0
-#endif
 #endif
 #else
 msgt    .byt "RFDC1541-MESS-T3 (NO B, 3 BYTES PER MARK)", 13
