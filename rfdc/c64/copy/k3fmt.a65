@@ -1,8 +1,15 @@
 ; k3fmt.a65 - format - capacity per zone, decision, parameter block
 
 ; Capacity per zone from the revolution time E = 7*27002 + (27000 - count)
-; C = E / byte time (26/28/30/32), R = C - 6 - S*352, g = R / S, rest = R - S*g
-captab  sec                     ; E (24 bit) in ce
+; C = E / byte time (26/28/30/32, nominal), R = C - 42 - S*352, g = R / S, rest = R - S*g
+captab  lda ffrc                ; unformatted target - no header, the revolution was
+        cmp #2                  ; not measured - nominal 300 rpm (count 16014 -> E = 200000)
+        bne cb0
+        lda #>16014
+        sta mk
+        lda #<16014
+        sta mk+1
+cb0     sec                     ; E (24 bit) in ce
         lda #<27000
         sbc mk+1
         sta ce
@@ -27,19 +34,7 @@ captab  sec                     ; E (24 bit) in ce
         sta eE+1
         lda ce+2
         sta eE+2
-        lda mk+2                ; byte time - T = 256 bytes zone 0, 0 -> nominal 6656
-        ora mk+3
-        bne cb0
-        lda #>6656
-        sta mk+3
-cb0     sec                     ; the measuring loop counts 6 cycles too many (dey/bne, T2 start)
-        lda mk+2
-        sbc #6
-        sta mk+2
-        lda mk+3
-        sbc #0
-        sta mk+3
-        lda #0                  ; C0 = E*256 / T (bytes per revolution in zone 0)
+        lda #0                  ; C0 = E*256 / 6656 (bytes per revolution in zone 3)
         sta nq
         sta rq
         sta rq+1
@@ -50,9 +45,9 @@ cb0     sec                     ; the measuring loop counts 6 cycles too many (d
         sta nq+2
         lda ce+2
         sta nq+3
-        lda mk+2
-        sta dvs
-        lda mk+3
+        lda #<6656              ; nominal byte time - writing runs with the quartz
+        sta dvs                 ; clock (26/28/30/32 cycles), the 256-byte time measured
+        lda #>6656              ; in old data depends on the drive that wrote them
         sta dvs+1
         jsr div32
         lda #0                  ; ce = C0*26 (for C = C0*26 / byte time)
@@ -87,9 +82,9 @@ ct1     stx cz
         sta czl,x
         lda dv+1
         sta czh,x
-        sec                     ; R = C - 26 (lead-in 20 + reserve) - S*352
-        lda dv
-        sbc #26
+        sec                     ; R = C - 42 (lead-in 36 + reserve) - S*352 - the end
+        lda dv                  ; (rest + 10) runs 4 bytes into the lead-in, 32 remain
+        sbc #42
         sta dv
         lda dv+1
         sbc #0
@@ -375,7 +370,7 @@ kc      .byt 0
 kq      .byt 0
 kdcur   .byt 0
 eflag   .byt 0
-ffrc    .byt 0                  ; 1 = format in the write job (from KZIEL)
+ffrc    .byt 0                  ; 1 = format in the write job (from KZIEL), 2 = same, target unformatted
 
 ; nq (32 bit) / dvs (16 bit) -> nq, remainder in rq
 div32   lda #0

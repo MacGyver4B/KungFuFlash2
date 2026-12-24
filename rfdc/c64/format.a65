@@ -573,8 +573,12 @@ st7     jsr zeit
 #ifdef KOPIE
         jsr dcmd                ; formatted? (I0 reads the BAM)
         .byt "I0", 0
-        lda dst                 ; unformatted (or unreadable) - own format pass,
-        bne kz5u                ; only the format module measures the speed (no headers)
+        lda dst                 ; unformatted (or unreadable)
+#ifdef KFORMAT
+        bne kz5u                ; own format pass, only the format module measures the speed
+#else
+        bne kz5n                ; format in the write job, nominal speed (no headers)
+#endif
         lda kforce
         bne kz5
         jsr rdid                ; another ID than the source -> quick format (source ID);
@@ -602,6 +606,11 @@ kz5     jsr prt
         jsr prt
         .byt ")", 13, 0
         ldx #1
+        clc
+        rts
+kz5n    jsr prt
+        .byt "UNFORMATTED - FORMAT WHILE WRITING", 13, 0
+        ldx #2                  ; X = 2 - no headers, the revolution is not measured
         clc
         rts
 #else
