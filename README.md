@@ -205,6 +205,21 @@ This means, however, that the EasyFlash 3 program on the PC side must be modifie
 The repository of the original Kung Fu Flash contains a modified version of [EasyFlash 3 USB Utilities](https://codeberg.org/KimJorgensen/KungFuFlash/src/branch/master/3rd_party/ef3utils)
 and [EasyFlash 3 BBS](https://codeberg.org/KimJorgensen/KungFuFlash/src/branch/master/3rd_party/ef3bbs) which will also work with the Kung Fu Flash 2.
 
+### SD Card Access from the PC
+
+While the launcher runs, files can be copied to and from the SD card over USB with `ef3usb`
+(`3rd_party/ef3utils`, a Kung Fu Flash version of the EasyFlash 3 USB Utilities, extended):
+
+* `ef3usb <port> p file|pattern ... [sddir]` - copy files (`*` and `?` allowed) to the SD card;
+  `sddir` is the last argument, missing folders are created. The launcher shows the new files
+  afterwards.
+* `ef3usb <port> g path [file]` - copy a file from the SD card.
+* `ef3usb <port> d sd|sdr [dir]` - list a folder (`sdr`: with subfolders).
+* `ef3usb <port> u [KB] [chunk]` - test the USB path.
+
+Paths are relative to the launcher folder or absolute (`/...`). The port is the serial port
+(e.g. `COM4`, `/dev/ttyACM0`) or `host:port` for TCP (e.g. `localhost:6464` for VICE).
+
 ## Firmware Update
 
 Just place the KungFuFlash_v2.xx.upd file on the SD card and select the file in the launcher to initiate the firmware update.
