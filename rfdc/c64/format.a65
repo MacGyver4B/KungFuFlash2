@@ -422,7 +422,7 @@ kziel   sta kforce
         lda kforce
         and #$7f
         sta kforce
-        jmp st6
+        jmp kz3                 ; wait as after the key (lever, light barrier)
 kz1     jsr prt
         .byt 13, "INSERT THE TARGET DISK - PRESS A KEY", 13, "(RUN/STOP = ABORT)", 13, 0
         lda kdev                ; with KFF2 - save the image before writing
