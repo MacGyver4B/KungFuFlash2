@@ -152,28 +152,30 @@ au2     jsr prt0
         jsr prt0
         .byt 13, 13, "INSERT THE TARGET DISK", 13
 #ifdef IVFY
-        .byt "F = FULL, S = SMART (USED TRACKS)", 13
+        .byt "SPACE = START", 13
+        .byt "RUN/STOP = BACK TO THE KFF2 MENU", 13, 0
 #else
         .byt "F = WRITE (FAST, NO VERIFY)", 13
         .byt "V = WRITE AND VERIFY", 13
-#endif
         .byt "A = ABORT", 13, 0
+#endif
         lda #0
         sta $c6
 au3     jsr GETIN
         beq au3
         and #$7f
-        cmp #$03                ; RUN/STOP as A
-        beq au9
-        cmp #"A"
+        cmp #$03                ; RUN/STOP - back to the KFF2 menu
         beq au9
 #ifdef IVFY
-        jsr fsk                 ; F / S -> bflag
-        bcs au3
-        ldx #1
+        cmp #" "                ; space - the disk is inserted, start at once (one confirmation)
+        bne au3
+        ldx #1                  ; always smart (tracks with data, content of the image),
+        stx bflag               ; format and check
         stx vflag
-        stx eflag               ; always format and check
+        stx eflag
 #else
+        cmp #"A"
+        beq au9
         ldx #0
         cmp #"F"
         beq au4
@@ -513,36 +515,183 @@ pqfs    jsr fsk
         jmp pq9
 pqf1    jmp pq5
 ; --- image (key I) - F / S, RUN/STOP back to the selection
-pqim    jsr prt0
-        .byt 13, "F = FULL, S = SMART (USED TRACKS)", 13, "RUN/STOP = BACK", 13, 0
-        lda #0
-        sta $c6
-pim1    jsr GETIN
-        beq pim1
-        and #$7f
-        cmp #$03
-        bne pim2
-        jmp pk9
-pim2    jsr fsk
-        bcs pim1
+pqim    lda #1                  ; always smart - tracks without data (empty blocks of the RFDC
+        sta bflag               ; format) are only formatted, the copy is the same
         jmp pskip
-; --- smart image - used[] (tracks in the image, info block) AND tracks used in its BAM
+; --- smart image - of the tracks in the image (used[], info block) only format those whose
+; data blocks are all empty (content, not the BAM - loaders write past the BAM)
 smimg   lda bflag
         beq smi9
-        ldx #40
-smi1    lda used,x
-        sta ucp,x
-        dex
-        bpl smi1
-        jsr bamdec              ; BAM from track 18 of the capture -> used[] (implausible -
-        ldx #40                 ; every track, bflag 0)
-smi2    lda used,x
-        and ucp,x
+        jsr tinit
+        ldx #2                  ; tracks 1 (ID for the empty tracks) and 18 always written
+smi1    stx trk
+        cpx #18
+        beq smi2
+        lda used,x
+        beq smi2
+        jsr tget
+        jsr tempty
+        bcc smi2
+        ldx trk
+        lda #0
         sta used,x
-        dex
-        bpl smi2
+smi2    ldx trk
+        inx
+        cpx etr
+        bcc smi1
 smi9    rts
-ucp     .dsb 41, 0
+
+; --- track trk from the capture in the REU -> RAM (bstart, wzone, wsec, wst - as tprep)
+tget    ldx trk
+        sec
+        lda #$80
+        sbc npages,x
+        sta bstart
+        lda #0
+        sta REU+2
+        sta REU+10
+        lda bstart
+        sta REU+3
+        lda #CAPB
+        jsr radr
+        lda nlo,x
+        sta REU+7
+        lda npages,x
+        sta REU+8
+        lda #$91
+        sta REU+1
+        ldy #0
+        cpx #18
+        bcc tg1
+        iny
+        cpx #25
+        bcc tg1
+        iny
+        cpx #31
+        bcc tg1
+        iny
+tg1     sty wzone
+        lda zsec,y
+        sta wsec
+        ldy #0
+        sty wst
+        sty wt0
+        lda bstart
+        sta wt0+1
+        lda (wt0),y
+        cmp #$52                ; header first - type 0, else data first - type 1
+        beq tg2
+        inc wst
+tg2     rts
+
+; --- C = 1 if every data block of the track in RAM is the empty block the RFDC format
+; writes ($07, 256 x $00, checksum $00, $00 $00 - then the copy is the same as the image).
+; Data block of pair k = block 2k+wst+1 (mod 2S), its GCR byte i in phase i mod 3 at
+; offset i / 3 (109 bytes in phase 0, 108 in 1 and 2) - expected bytes in etab (tinit)
+tempty  lda #0
+        sta wk
+te1     lda wk
+        asl
+        ora wst
+        clc
+        adc #1
+        sta wblk
+        lda wsec
+        asl
+        cmp wblk
+        bne te2
+        lda #0
+        sta wblk
+te2     jsr blkcnt
+        lda #<etab
+        sta tbc+1
+        lda #>etab
+        sta tbc+2
+        lda #0
+        sta tep
+tb2     lda tep
+        jsr blkadr
+        ldx #109
+        lda tep
+        beq tb3
+        dex
+tb3     stx tcn
+        ldy #0
+tb4     lda (wt0),y
+tbc     cmp $ffff,y
+        bne tb9
+        iny
+        cpy tcn
+        bne tb4
+        lda tbc+1               ; next phase
+        clc
+        adc #109
+        sta tbc+1
+        bcc tb5
+        inc tbc+2
+tb5     inc tep
+        lda tep
+        cmp #3
+        bne tb2
+        inc wk
+        lda wk
+        cmp wsec
+        bne te1
+        sec
+        rts
+tb9     clc
+        rts
+
+; --- expected GCR bytes of the empty block sorted by phase - etab + 109 * (i mod 3) + i / 3
+; = byte i. GCR 55 D4 A5 29 4A, then 64 x 52 94 A5 29 4A (i mod 5, bytes 0 and 1 differ)
+tinit   ldx #0                  ; X = i mod 5, Y = i / 3 (phase 0, then 1, 2)
+        ldy #0
+        lda #<etab
+        sta wt0
+        lda #>etab
+        sta wt0+1
+        lda #0
+        sta tep
+ti1     lda gtab+2,x            ; middle groups
+        sta (wt0),y
+        inx                     ; i + 3 -> i mod 5 + 3
+        inx
+        inx
+        cpx #5
+        bcc ti2
+        dex
+        dex
+        dex
+        dex
+        dex
+ti2     iny
+        cpy #109
+        bne ti3
+        ldy #0                  ; next phase - i = phase
+        lda wt0
+        clc
+        adc #109
+        sta wt0
+        bcc ti2a
+        inc wt0+1
+ti2a    inc tep
+        ldx tep
+        cpx #3
+        bne ti1
+        lda #$55                ; start of the block - bytes 0 (phase 0) and 1 (phase 1)
+        sta etab
+        lda #$d4
+        sta etab+109
+        rts
+ti3     cpy #108                ; phases 1 and 2 have 108 bytes - the 109th is not compared
+        bne ti1
+        lda tep
+        beq ti1
+        jmp ti2
+gtab    .byt 0, 0, $52, $94, $a5, $29, $4a
+tep     .byt 0
+tcn     .byt 0
+etab    = $c000                 ; 327 bytes, $C000-$CFFF is not used otherwise
 
 ; --- bump before reading only if the DOS does not know the head position (I0 of the source
 ; failed, or after writing) - otherwise the read job steps from where the DOS stands
