@@ -1054,10 +1054,12 @@ zthi    .dsb 42, 0
 #endif
 
 #ifdef MITFMT
-; test build - format in the write job (as up to 2.c7) for another ID (X = 1 from KZIEL)
-; and always with 40 tracks (the target usually has no headers on 36-40)
+; test build - format in the write job (as up to 2.c7) for another ID (X = 1 from KZIEL),
+; unformatted (X = 2) and always with 40 tracks (the target usually has no headers on 36-40)
 mfset   lda ntr
         cmp #40
+        bne mfs1
+        txa
         bne mfs1
         ldx #1
 mfs1    stx ffrc
