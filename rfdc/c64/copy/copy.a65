@@ -196,7 +196,7 @@ pqi     lda #1
         jsr KLOAD               ; with KFF2 - image from SD (or the REU contents)
         bcc pqi1
         jmp pk9                 ; not loaded - back to the selection
-pqi1    jmp pqim                ; F / S, then write (k3img)
+pqi1    jmp pqim                ; smart, then write (k3img)
 pq2
 #ifdef IVFY
         jmp pqfs                ; F / S start (k3img), other keys wait
@@ -314,7 +314,7 @@ pk9     lda #0
         jmp pq9
 pk1     lda imgflag             ; write the image - ID from the info block
         beq pk2
-        jsr smimg               ; smart - only tracks used in the BAM of the image (k3img)
+        jsr smimg               ; smart - tracks with data (content of the image, k3img)
         lda gid1
         ldx gid2
         jsr KSETID
@@ -366,15 +366,21 @@ fw1     lda msgw,x
         jsr CHROUT
         inx
         bne fw1
-fw3     lda autom               ; job - key, back to the KFF2 menu
+fw3     lda autom               ; job - space another disk, RUN/STOP back to the KFF2 menu
         beq fw3a
         jsr prt0
-        .byt 13, "PRESS A KEY TO RETURN TO THE KFF2 MENU", 13, 0
+        .byt 13, "FOR ANOTHER COPY INSERT A DISK AND", 13, "PRESS SPACE.", 13
+        .byt "RUN/STOP = BACK TO THE KFF2 MENU", 13, 0
         lda #0
         sta $c6
 fwa     jsr GETIN
         beq fwa
+        cmp #$03
+        bne fwb
         jmp fdone
+fwb     cmp #$20
+        bne fwa
+        beq fw9
 fw3a    ldx #0
 fw4     lda msgn,x
         beq fw6
@@ -408,7 +414,9 @@ fw5s
         beq fw2
         jsr KSAVE               ; enter a name, D64 (if lossless) or G64 to /RFDC/
         jmp fw3
-fw9     jmp pskip
+fw9     lda #$80                ; space confirmed the disk - KZIEL does not ask again
+        sta autoz
+        jmp pskip
 #endif
 ; --- Diagnosis - channel 15 to the 1541 as output. If the 1541 does not answer (or
 ; channel 15 is not open), the program reports the error and the caller and ends -
