@@ -187,19 +187,24 @@ WRITE IMAGE ELITE.G64
 TO THE DISK IN DRIVE 8
 
 INSERT THE TARGET DISK
-RETURN = WRITE (FORMAT, VERIFY)
-A = ABORT
+SPACE = START
+RUN/STOP = BACK TO THE KFF2 MENU
 ```
 
-Insert the disk and press `RETURN`. RFDC formats, writes, verifies and shows
-the result. Then:
+Insert the disk and press `SPACE` - this confirms the disk and starts at once.
+RFDC formats every track, writes, verifies and shows the result. Tracks whose
+data blocks are all empty (as the RFDC format writes them, 256 x $00) are only
+formatted, the others are written in full - the copy is the same as the image,
+whatever its BAM says. Then:
 
 ```
-PRESS A KEY TO RETURN TO THE KFF2 MENU
+FOR ANOTHER COPY INSERT A DISK AND
+PRESS SPACE.
+RUN/STOP = BACK TO THE KFF2 MENU
 ```
 
-The KFF2 menu shows the folder of the image again. `A` (or RUN/STOP) returns
-to the menu without writing.
+`SPACE` writes the image to the next disk without a further question. The KFF2
+menu shows the folder of the image again after RUN/STOP.
 
 ## 6. What is copied – limits
 
