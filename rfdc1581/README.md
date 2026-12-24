@@ -25,8 +25,10 @@ does this).
   writes another copy, `N` reads a new source, RUN/STOP ends (reset of the C64).
 - In the KFF2 menu (SHIFT+RETURN on a `.D81`) "Write to disk (RFDC1581)" writes the image:
   the firmware loads the D81 into the REU and leaves a job at `$0C9000` ("AUTO", drive,
-  length of the name, name); RFDC1581 only asks for the target disk and returns to the
-  menu with `R-M`.
+  length of the name, name); RFDC1581 only asks for the target disk - SPACE confirms it
+  and writes at once, the fastest way (smart, tracks used in the BAM of the image). After
+  writing SPACE writes another disk without a further question, RUN/STOP returns to the
+  menu with `R-M`. Started without an image, the program asks F / S as before.
 - Write protection is checked before writing or formatting.
 - Before the first bus access the programs wait until 3 s after the C64 reset: a drive
   that is addressed while it still starts up misses ATN and blocks the bus.
