@@ -1,56 +1,23 @@
 ; k3fmt.a65 - format - capacity per zone, decision, parameter block
 
-; Capacity per zone from the revolution time E = 7*27002 + (27000 - count)
+; Capacity per zone from the revolution in bytes, measured by w3drv (mrev) on its own mark
+; on track 1 of the target - C0 = count + 5 (zone 3), E = C0*26 us,
 ; C = E / byte time (26/28/30/32, nominal), R = C - 70 - S*352, g = R / S, rest = R - S*g
-captab  lda ffrc                ; unformatted target - no header, the revolution was
-        cmp #2                  ; not measured - nominal 300 rpm (count 16014 -> E = 200000)
+captab  lda mk                  ; mk = count hi, mk+1 = lo
+        ora mk+1
         bne cb0
-        lda #>16014
+        lda #>(7692-5)          ; no mark found - nominal 300 rpm
         sta mk
-        lda #<16014
+        lda #<(7692-5)
         sta mk+1
-cb0     sec                     ; E (24 bit) in ce
-        lda #<27000
-        sbc mk+1
-        sta ce
-        lda #>27000
-        sbc mk
-        sta ce+1
-        lda #0
-        sta ce+2
-        clc
-        lda ce
-        adc #<(7*27002)
-        sta ce
-        lda ce+1
-        adc #>(7*27002)
-        sta ce+1
-        lda ce+2
-        adc #$02                ; 7*27002 = $02e256
-        sta ce+2
-        lda ce                  ; keep E for the choice of the interleave
-        sta eE
-        lda ce+1
-        sta eE+1
-        lda ce+2
-        sta eE+2
-        lda #0                  ; C0 = E*256 / 6656 (bytes per revolution in zone 3)
+cb0     clc                     ; C0 = count + 5 (the sync of the mark)
+        lda mk+1
+        adc #5
         sta nq
-        sta rq
-        sta rq+1
-        sta rq+2
-        lda ce
+        lda mk
+        adc #0
         sta nq+1
-        lda ce+1
-        sta nq+2
-        lda ce+2
-        sta nq+3
-        lda #<6656              ; nominal byte time - writing runs with the quartz
-        sta dvs                 ; clock (26/28/30/32 cycles), the 256-byte time measured
-        lda #>6656              ; in old data depends on the drive that wrote them
-        sta dvs+1
-        jsr div32
-        lda #0                  ; ce = C0*26 (for C = C0*26 / byte time)
+        lda #0                  ; ce = C0*26 = revolution time E (us)
         sta ce
         sta ce+1
         sta ce+2
@@ -67,6 +34,12 @@ cb3     clc
         sta ce+2
         dex
         bne cb3
+        lda ce                  ; keep E for the choice of the interleave
+        sta eE
+        lda ce+1
+        sta eE+1
+        lda ce+2
+        sta eE+2
         ldx #3
 ct1     stx cz
         lda ce                  ; copy the dividend

@@ -593,72 +593,87 @@ vfyd    .byt 0                  ; verify on (the C64 sets the byte before the up
         * = $0300
 ; Measure a revolution - read header X, start VIA1 T1 free running (latch 27000,
 ; period 27002), find the same header again, read the counter, report 2 bytes
-mrev    jsr rdkey
-        bcc mr0
-        jmp mr9
-mr0
-        lda hk3
-        sta mk3
-        lda hk2
-        sta mk2
-        lda #$40                ; VIA1 T1 free running for the measurement
-        sta $180b
-        lda #<27000
-        sta $1806
-        lda #>27000
-        sta $1807
-        sta $1805               ; start
-mr1     jsr rdkey
-        bcc mr1a
-        jmp mr9
-mr1a
-        lda hk2
-        cmp mk2
-        bne mr1
-        lda hk3
-        cmp mk3
-        bne mr1
-        lda $1805
-        sta mk2
-        lda $1804
-        sta mk3
-        lda $1805
-        cmp mk2
-        beq mr2
-        sta mk2
-        lda #$ff
-        sta mk3
-mr2     lda #0
-        sta $180b               ; T1 back to one-shot as the DOS has it. The DOS uses T1 as
-        sta to1                 ; timer (sync search, serial on the 1541-II from $FF20) - left
-                                ; free running, the 1541 accepted no further commands
-        lda #6
-        sta to2
-        jsr synct               ; byte time - 256 bytes in the following data block (VIA1 T2)
-mr3     bit DSKCNT
-        bpl mr3
-        clv
-        ldx #$ff
-        stx $1808
-        ldy #0
-mr4     bvc mr4                 ; first byte
-        clv
-        stx $1809               ; T2 start
-mr5     bvc mr5
-        clv
-        dey
-        bne mr5
-        lda $1808               ; same distance to the byte as the start
-        ldy $1809
-        cmp #4                  ; lo read just before the overflow -> hi already further
-        bcs mr6
-        iny
-mr6     eor #$ff                ; 256 bytes = $ffff - T2
+; Revolution in bytes on our own mark - independent of what is on the target (old format,
+; unformatted). Track 1 (density from the DOS) is formatted right after this anyway -
+; erase with $55 (8192 bytes, more than one revolution), 5 x $FF sync + 8 x $55, then
+; count the byte-ready pulses from the end of the mark to the mark again. LDA DSKCNT, not
+; BIT - BIT would copy bit 6 (density) into V. Reported - mk2/mk3 = count hi/lo (0 = no
+; mark found), mb2/mb3 = 0.
+mrev    lda #0
         sta mb2
-        tya
-        eor #$ff
         sta mb3
-        ldx #0
+mvf     lda #0                  ; ($0307 - the C64 sets ffrc here before the upload) only
+        beq mv9                 ; when the write job formats - the mark erases track 1
+        lda PCR2                ; write
+        and #$1f
+        ora #$c0
+        sta PCR2
+        lda #$ff
+        sta DDRA2
+        lda #$55
+        ldx #32                 ; 32 pages $55
+        ldy #0
+        clv
+mv1     bvc mv1
+        clv
+        sta DATA2
+        dey
+        bne mv1
+        dex
+        bne mv1
+        lda #$ff
+        ldx #5
+mv2     bvc mv2
+        clv
+        sta DATA2
+        dex
+        bne mv2
+        lda #$52                ; 8 x $52 - the header search after this (rdhdr, track 1)
+        ldx #8                  ; finds a "header" at once instead of running into its
+mv3     bvc mv3                 ; time limit (about 4 s); the C64 formats anyway
+        clv
+        sta DATA2
+        dex
+        bne mv3
+mv4     bvc mv4                 ; let the last byte out
+        clv
+mv5     bvc mv5
+        clv
+        lda PCR2                ; read
+        ora #$e0
+        sta PCR2
+        lda #0
+        sta DDRA2
+        jsr mvs                 ; to the mark (almost one revolution)
+        bcs mv9
+mv6     lda DSKCNT              ; end of the sync
+        bpl mv6
+        jsr mvs                 ; count to the mark again
+        bcc mr7
+mv9     lda #0
+        sta mk2
+        sta mk3
+        beq mr7
+; count byte-ready pulses (mk3 lo, mk2 hi) until a sync, C=1 after 40 pages
+mvs     lda #0
+        sta mk2
+        sta mk3
+        ldy #40
+        clv
+mvs1    lda DSKCNT
+        bpl mvs9
+        bvc mvs1
+        clv
+        inc mk3
+        bne mvs1
+        inc mk2
+        dey
+        bne mvs1
+        sec
+        rts
+mvs9    clc
+        rts
+        .dsb $038e-*, $ea       ; (check - mr7 keeps its address)
 mr7     lda mk2,x
         stx hkx
         jsr sbyte

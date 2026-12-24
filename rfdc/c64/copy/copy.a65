@@ -1151,17 +1151,11 @@ dgh2    adc #"0"
         jmp CHROUT
 ; after writing - the values w3drv measured once at the start (mrev) - revolution (VIA1
 ; T1, 27002 - ticks, hi/lo), 256 bytes (T2, lo/hi), kd, interleave per zone 1-3
-dgmk    jsr prt0
-        .byt 13, "W3 REV $", 0
+dgmk    jsr prt0                ; bytes per revolution - 5 (zone 3, own mark on track 1)
+        .byt 13, "W3 REV-5 $", 0
         lda mk
         jsr dghex
         lda mk+1
-        jsr dghex
-        jsr prt0
-        .byt " 256B $", 0
-        lda mk+3
-        jsr dghex
-        lda mk+2
         jsr dghex
         jsr prt0
         .byt " KD $", 0

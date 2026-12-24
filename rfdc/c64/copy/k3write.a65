@@ -101,6 +101,8 @@ wm2
         lda #7
         sta dsth
         jsr mwone
+        lda ffrc                ; $0307 (w3drv mrev) - measure the revolution on an own
+        sta w3bin+768+7         ; mark only if the write job formats (it erases track 1)
         lda #<(w3bin+768)
         sta src+1
         lda #>(w3bin+768)

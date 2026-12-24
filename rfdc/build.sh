@@ -37,6 +37,7 @@ x -o dc.bin "$R/drive/deepclean.a65"
 x -DLASTTR=40 -o n3drv.bin "$R/drive/n3drv.a65"
 x -o p36.bin "$R/drive/p36.a65"
 x -DNOWP=1 -o w3t.bin "$R/drive/w3drv.a65"
+python3 -I -c "import sys; b=open('w3t.bin','rb').read(); sys.exit(0 if b[775:777]==bytes([0,0xf0]) else 'w3t.bin - flag for mrev not at \$0307 (k3write sets it)')"
 size_is w3t.bin 1466
 python3 -I mktab.py > /dev/null         # tables.bin
 python3 -I mkw.py > /dev/null           # sendtab.bin, wtab.inc
