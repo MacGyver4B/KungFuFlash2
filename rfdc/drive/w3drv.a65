@@ -546,8 +546,7 @@ vcn     inx
         ldx #0
 vcm     dey
         bne vcl
-        ldx #$ff
-        bne vcg
+        jmp vnm                 ; no entry matches (page 1)
 vcf     stx vlast
 vcg     jmp vcg1
 #endif
@@ -814,6 +813,13 @@ vd1     bvc vd1                 ; for the next byte)
         jmp vok9
 vc9j    jmp vc9
 vhdj    jmp vhdr
+vnm     inx                     ; no entry matches (sector already confirmed) - X = vlast
+        inx                     ; again after the full round. Take the next entry as the
+        cpx #42                 ; position - a sector missed in the first round is then
+        bcc vnm1                ; found with one or two steps (otherwise the search runs
+        ldx #0                  ; from the last sector found over all confirmed entries,
+vnm1    stx vlast               ; up to 21 x 25 cycles, and misses the data block every time)
+        ldx #$ff
 vcg1    stx vex
         jmp vc1
         .dsb $01ba-*, $ee       ; (check - GCR overflow from $01BB)
