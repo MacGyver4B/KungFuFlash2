@@ -1,7 +1,7 @@
 ; k3fmt.a65 - format - capacity per zone, decision, parameter block
 
 ; Capacity per zone from the revolution time E = 7*27002 + (27000 - count)
-; C = E / byte time (26/28/30/32, nominal), R = C - 42 - S*352, g = R / S, rest = R - S*g
+; C = E / byte time (26/28/30/32, nominal), R = C - 70 - S*352, g = R / S, rest = R - S*g
 captab  lda ffrc                ; unformatted target - no header, the revolution was
         cmp #2                  ; not measured - nominal 300 rpm (count 16014 -> E = 200000)
         bne cb0
@@ -82,9 +82,9 @@ ct1     stx cz
         sta czl,x
         lda dv+1
         sta czh,x
-        sec                     ; R = C - 42 (lead-in 36 + reserve) - S*352 - the end
-        lda dv                  ; (rest + 10) runs 4 bytes into the lead-in, 32 remain
-        sbc #42
+        sec                     ; R = C - 70 (lead-in 64 + reserve) - S*352 - the end
+        lda dv                  ; (rest + 10) runs 4 bytes into the lead-in, 60 remain
+        sbc #70
         sta dv
         lda dv+1
         sbc #0
