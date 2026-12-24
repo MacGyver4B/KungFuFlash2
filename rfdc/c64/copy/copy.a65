@@ -133,12 +133,8 @@ kc4a    jsr bereit              ; 1541 ready on the bus? (else chk15 reports lat
         lda #0
         jsr SETNAM
         jsr OPEN
-        jsr chk15                 ; I0
-        lda #$49
-        jsr CHROUT
-        lda #$30
-        jsr CHROUT
-        jsr CLRCHN
+        jsr chk15               ; drive answers on channel 15 - no I0 here, the DOS is put
+        jsr CLRCHN              ; into a defined state only after the disk is confirmed
         lda autom
         beq pq0x
         jmp auto                ; write job - own question
