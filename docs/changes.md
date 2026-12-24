@@ -1,9 +1,15 @@
-# Changes on top of `enhanced` (2.a7)
+# Changes on top of `enhanced` (2.07)
 
-Base: r107sl/KungFuFlash2 `enhanced`, `2ad5f3d` (2.07). This branch adds 13 commits; each
-one builds on its own and passes the check of the firmware update path. Commits 12 and 13
-do not change the firmware. Our builds are numbered `2.{letter}{base}` (2.a7 = first build
-on 2.07); for a release in the main line we suggest **2.50** (at least 2.10).
+Base: r107sl/KungFuFlash2 `enhanced`, `2ad5f3d` (2.07). The changes are described below in
+14 parts; the first 13 are the first series of commits (2.a7), each one builds on its own
+and passes the check of the firmware update path. Later commits (D81 images, device
+settings, `FLASH_CODE`, SD card over USB) are folded into the part they belong to or added
+as part 14. Parts 12 and 13 do not change the firmware. Our builds are numbered
+`2.{letter}{base}` (2.a7 = first build on 2.07); for a release in the main line we suggest
+**2.50** (at least 2.10).
+
+Part 14 (SD card over USB) is also in Holger's release v2.07+1 (24.12.2026), together with
+new copyright headers; everything else is only on this branch.
 
 ## Overview
 
@@ -20,13 +26,14 @@ ITCM = sum of the sections in the ITCM (64 KB), measured after each commit.
 | 6 | crt_swap: bank table set up at start-up | 48 034 B |
 | 7 | D64 swap list in the AHB SRAM (DTCM −2 048 B) | 48 034 B |
 | 8 | REU commands R-I, R-L, R-S; G64/D64 in the REU | 48 610 B |
-| 9 | Drive on a base device 12–30 plus a free device 8–11 | 48 754 B |
+| 9 | Drive on a permanent ID 12–30 plus a secondary ID 8–11 (auto or fixed) | 48 754 B |
 | 10 | Utility menu entries from C64 programs (KFFU table) | 48 706 B |
 | 11 | RFDC support: R-G, R-A, R-N, R-M; write an image from the file options | 49 010 B |
 | 12 | RFDC sources (`rfdc/`) | – |
 | 13 | Test programs and data (`test/`) | – |
+| 14 | SD card access from the PC over USB (`ef3usb` put/get/dir) | not measured |
 
-Free ITCM: 8.6 KB → 16.1 KB.
+Free ITCM: 8.6 KB → 16.1 KB (after part 13).
 
 ## Known limits
 
@@ -161,19 +168,30 @@ ITCM +576 B.
 
 ### 9 – Device numbers
 
-The drive emulation answers on two numbers: a base device 12–30 (default 12, set in F5,
-stored in reserved bytes of `.KFF2.cfg`) and the first free number of 8–11. The launcher
-finds the free number with a bus test (LISTEN/SECOND/UNLISTEN on the command channel) when
-it leaves the menu for the drive emulation and when the settings are opened; programs are
-loaded from that number, so software that expects device 8 runs without a drive on 8.
-F5 shows both, e.g. "12+9".
+The drive emulation answers on two numbers (settings menu F5):
+
+- **Permanent drive ID** 12–30 (default 12), stored in reserved bytes of `.KFF2.cfg`. The
+  drive always answers on it.
+- **Secondary drive ID** 8–11: `auto` (default) takes the first of 8–11 on which no other
+  device answers, the menu shows it, e.g. "auto (9)"; `8`–`11` fixes the number
+  (`cfg_file.device_fixed`, a former reserved byte, 0 = auto). A fixed number is only useful
+  if no other device is switched on with it - else Kernal accesses go to the KFF2 and
+  direct bus accesses (fast loaders) to the other device.
+
+The launcher finds the free number with a bus test (LISTEN/SECOND/UNLISTEN on the command
+channel) when it leaves the menu for the drive emulation and when the settings are opened.
+An autostart of a PRG, D64 or D81 does not run the launcher, so the C64 part (`disk.s`)
+tests the bus itself after the reset, after waiting about 2.6 s for the drives to start up
+(a drive addressed during its start-up misses ATN and blocks the bus). Programs are loaded
+from the secondary ID if there is one, so software that expects device 8 runs without a
+drive on 8. CRT and Kernal starts are not affected.
 
 **Change for users:** the old setting 8–11 in the config flags
 (`CFG_FLAG_DEVICE_NUM_D64_*`) is no longer used.
 
 **Protocol note:** the launcher handles `CMD_BUS_TEST` outside its menu loop; for the
 settings it runs the bus test itself and sends the result with `REPLY_SETTINGS`.
-ITCM +144 B.
+ITCM +144 B (first version).
 
 ### 10 – Utility menu entries from C64 programs
 
@@ -197,6 +215,12 @@ converts it into the capture and starts the program with a job block. The work i
 `g64conv.r.arm`. ITCM +304 B, mostly the commands in `disk_handle_command`, which stays in
 the ITCM like the whole drive emulation.
 
+The same entry for a D81 (RFDC1581) loads the D81 as it is (no conversion) and leaves the
+job block and the return block after the D81 and its error table (`RFDC81_JOB` /
+`RFDC81_RET` at `$0C9000`), because `RFDC_JOB` / `RFDC_RET` lie inside a D81. `R-M` takes
+the return block from `RFDC81_RET` if the REU holds a D81; a D64/G64 job clears an old D81
+job.
+
 ### 12 – RFDC sources
 
 C64 and drive parts of RFDC, built with `rfdc/build.sh`; `rfdc/README.md` (design and
@@ -207,10 +231,34 @@ pitfalls), `rfdc/MANUAL.md` (usage).
 `test/` with test programs and data, `test/README.md` lists the steps and the expected
 results.
 
+### 14 – SD card access from the PC over USB
+
+While the launcher runs, the firmware itself answers new commands of the EF3 USB handshake
+(`usb_files.c`); any other start (EF3 menu commands) goes on to the launcher unchanged:
+
+- `EFSTART:PUT` - a file to the SD card; missing folders of the target path are created
+  (answer `0x80` instead of 0).
+- `EFSTART:GET` - a file from the SD card.
+- `EFSTART:DIR` - list a folder, optionally with subfolders.
+- `MNU` - answer, then restart the launcher once the USB fifo is empty (so it shows new
+  files); `ef3usb` sends it after the last file of a `p`.
+- `TST` - counter words as fast as possible, to check the USB path.
+
+Paths are relative to the launcher folder or absolute. Blocks of 4096 bytes with an answer
+each, a sum at the end. Every answer starts with a marker (`A5 'KFFSD'`), so the PC side
+resyncs after a broken-off command; a new command from the PC ends a running output at
+once, and the firmware stops sending after 2 s when the PC no longer reads
+(`usb_flush()` in `usb.c`).
+
+PC side: `3rd_party/ef3utils` (EF3 USB Utilities by Tom-Cat, Kung Fu Flash version by Kim
+Jorgensen, extended): `ef3usb <port> p file|pattern ... [sddir]`, `g path [file]`,
+`d sd|sdr [dir]`, `u [KB] [chunk]`; the port can also be `host:port` (TCP, e.g. VICE). The
+launcher ignores these commands (`ignored_cmds` in `launcher/main.c`).
+
 ## Not changed
 
 - All bus handlers and their timing, the drive emulation (apart from the new commands),
-  FatFs, SD driver, USB.
+  FatFs, SD driver, the USB driver (apart from `usb_flush()`, part 14).
 - The reloading logic of `crt_swap.c` and the swap list.
 - The format of `.KFF2.cfg` (only reserved bytes are used).
 
@@ -229,6 +277,10 @@ list, Magic Desk 16K 2 MB bank test, REU commands, device numbers with and witho
 1541, utility menu with KFFU tables, all utility item types and services, RFDC copy (read
 31.6 s, write 54.4 s) and writing an image from the file options (53.9 s, 40 tracks), a
 missing utility (31). Also in VICE with the high-level emulation (branch `enhanced-utilities-hle`).
+
+Later parts: SD card over USB (part 14) tested on hardware with `ef3usb` under Windows.
+The secondary drive ID setting (part 9, auto/fixed and the bus test at autostart) and
+writing a D81 from the file options (part 11) are not tested on hardware yet.
 
 Not tested: cancelling the sort, a real Magic Desk 16K game over a longer time, GMod2,
 Magic Desk Plus, EasyFlash (EAPI), Kernal emulation, Magic Formel, NTSC, diagnostic mode.
