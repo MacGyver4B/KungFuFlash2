@@ -57,23 +57,26 @@ After the start RFDC shows the main menu:
 
 ```
 INSERT THE SOURCE DISK
+F = FULL COPY, S = SMART (USED TRACKS)
 I = WRITE AN IMAGE (SD OR REU)
-RUN/STOP = EXIT, OTHER KEY = START
+RUN/STOP = EXIT
 ```
-
-RFDC always copies all 35 tracks, always formats the target with the ID of
-the source and always verifies. There are no switches.
 
 | Key | Effect |
 |---|---|
+| `F` | Full copy - every track is read and written. |
+| `S` | Smart copy - only the tracks used in the BAM of the source are read and written; the other tracks are formatted empty. Faster for disks that are not full. |
 | `I` | Writes an image instead of reading a disk (section 4). |
 | `RUN/STOP` | Ends RFDC (reset). |
-| any other key | Starts the copy. |
+
+RFDC copies 35 tracks, or 40 if the source has tracks 36-40. It always formats
+every track of the target with the ID of the source and always verifies.
 
 The copy runs like this:
 
 1. **Read.** The source disk is read into the REU. The border colour changes
-   with every track.
+   with every track. The head is moved to track 1 first (bump) only if the
+   drive does not find track 18 at once.
 2. **Target.** RFDC asks for the target disk:
    ```
    INSERT THE TARGET DISK - PRESS A KEY
@@ -81,15 +84,15 @@ The copy runs like this:
    ```
    With KFF2, `S = SAVE AS IMAGE ON SD (NO WRITE)` saves the disk just read
    as an image without writing (section 3); the question then appears again.
+   After the key RFDC waits 2 seconds (lever closed, write protection read).
    A write-protected disk is reported (`WRITE PROTECTED`) and RFDC asks again.
-3. **Format, write and verify – one pass.** `FORMAT WHILE WRITING (ID ..)`:
-   every track is formatted with the source ID, written and then checked
-   in one more revolution (a checksum over every sector). `WRITE IMAGE` –
-   `OK` is added when all tracks are written (about 49 seconds).
-   An unformatted target is formatted in a separate pass first
-   (`FORMATTING THE TARGET (ID ..)`, about 16 seconds) – the drive speed can
-   only be measured that way.
-4. **Verify result.** `VERIFY OK`, or the numbers of the tracks whose
+3. **Format.** `FORMATTING THE TARGET (ID ..)`: every track is formatted with
+   the ID of the source - whatever was on the disk before, also an unformatted
+   disk (about 16 seconds).
+4. **Write and verify.** `WRITE IMAGE` - every track is written and checked in
+   one more revolution (a checksum over every sector); `OK` is added when all
+   tracks are written (about 41 seconds for a full disk).
+5. **Verify result.** `VERIFY OK`, or the numbers of the tracks whose
    checksums did not match, followed by `FAILED`.
 
 At the end:
@@ -104,7 +107,9 @@ RUN/STOP = EXIT
 S = SAVE AS IMAGE ON SD
 ```
 
-- `SPACE` writes the same copy to another disk. The source is not read again.
+- `SPACE` writes the same copy to another disk. Insert the disk first:
+  `SPACE` confirms it, there is no further question. The source is not read
+  again.
 - `N` goes back to `INSERT THE SOURCE DISK` for a new source (or `I` for an image).
 - `S` saves the copy as an image (section 3, KFF2 only).
 - `RUN/STOP` ends RFDC.
@@ -160,8 +165,11 @@ IMAGE (RETURN ON FOLDER = REU CONTENT)
 - If there is no image, RFDC shows `NO IMAGE IN THE REU` and returns to the
   main menu.
 
-The disk ID is taken from the image (track 18). Then RFDC continues with
-step 2 of the copy (target, format if needed, write, verify).
+The disk ID is taken from the image (track 18). An image is always written
+smart, without a question: a track whose data blocks are all empty (256 x $00,
+as the RFDC format writes them) is only formatted, every other track is
+written - whatever the BAM says, so the disk is the same as the image. Then
+RFDC continues with step 2 of the copy (target, format, write, verify).
 
 **Without a KFF2** there is no question: RFDC writes the copy that is in the
 REU. RFDC keeps a small info block in the REU (ID and the copied tracks), so
