@@ -679,7 +679,7 @@ wfo1    sty wzone
         jsr setnt
         jsr fsynth
         jsr fsnd
-        jmp wnx
+        jmp wfoe                ; expectation for the verify (end of the file)
 
 ; first time - screen off, wait 2 frames (before every cycle exact transfer)
 scroff  lda wfirst
@@ -1083,4 +1083,47 @@ fwt2    dex
         dey
         bne fwt1
 fwt9    rts
+#endif
+
+#ifdef IVFY
+; format only (empty track) - the drive verifies it as a written track: expectation from the
+; headers in pbuf (fsynth) and the empty data blocks the drive writes while formatting
+wfoe    lda vflag
+        beq wfe9
+        jsr vexpe
+wfe9    jmp wnx
+vexpe   ldx #40
+        lda #$ff                ; empty entries never match
+vx0     sta eA,x
+        dex
+        dex
+        bpl vx0
+        ldy #0                  ; entry 2e = sector e (the drive formats 0, 1, 2 ...)
+        ldx #4                  ; pbuf index of the header of sector e (10 GCR bytes each)
+vx1     lda pbuf+2,x            ; GCR header byte 2 & $0F, byte 3 & $FC (as vhdr in w3drv)
+        and #$0f
+        sta eA,y
+        lda pbuf+3,x
+        and #$fc
+        sta eB,y
+        lda #$4a                ; s1, s2 of the empty data block (GCR 55 D4 A5 29 4A,
+        sta eC,y                ; 64 x 52 94 A5 29 4A - $07, 256 x $00, checksum, $00 $00)
+        lda #$b0
+        sta eA+1,y
+        lda #0
+        sta eB+1,y
+        sta eC+1,y
+        txa
+        clc
+        adc #10
+        tax
+        iny
+        iny
+        tya
+        lsr
+        cmp wsec
+        bne vx1
+        rts
+#else
+wfoe    jmp wnx
 #endif

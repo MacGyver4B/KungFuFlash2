@@ -132,8 +132,14 @@ jf      jsr rxpar               ; parameter block to PAR
         lda PAR                 ; bit 6 - format only (empty track). Not with BIT/BVC -
         asl                     ; in the drive V is set by the hardware (byte ready, SO pin)
         bpl sl
+#ifdef IVFY
+fonly   jmp fov                 ; next track, then verify the formatted track (page 1)
+        nop
+        nop
+#else
 fonly   lda PAR+214             ; next track (1-41, so always plus)
         bpl te
+#endif
 #else
 #ifdef PAD11
         jmp sl
@@ -150,7 +156,7 @@ sw      jsr wrblk
 sn      dec secs
         bne sl
 #ifdef IVFY
-        lda vfyd                ; verify - one revolution of checksums, result to the C64
+snv     lda vfyd                ; verify - one revolution of checksums, result to the C64
         beq sn9
         jsr vtrk
 sn9
@@ -838,6 +844,33 @@ vnm1    stx vlast               ; up to 21 x 25 cycles, and misses the data bloc
 vcg1    stx vex
         jmp vc1
         .dsb $01ba-*, $ee       ; (check - GCR overflow from $01BB)
+; $01BA-$01FF - the DOS uses it as GCR overflow only in its own read and write jobs (and the
+; MESS build for the measuring sector), not while this job runs.
+; Format only (empty track) - next track to NTRK, then the verify as after writing
+fov     lda PAR+214
+        sta NTRK
+        jmp snv
+; Format - after the header - 9 gap bytes, 5 sync, empty data block as the DOS writes it
+; ($07, 256 x $00, checksum $00, $00 $00 - GCR 55 D4 A5 29 4A, then 64 x 52 94 A5 29 4A).
+; wrblk switches the write current on at header byte 17 - that must happen in the gap, not
+; in this sync (the splice would cut it in two, VICE - wrong data in some sectors); with
+; 9 gap bytes the new sync starts 2 bytes before the old one and covers it.
+; First 24 bytes of dbt, then 63 x bytes 19-23. Between two bytes at most 19 cycles.
+dblk    ldx #0
+        ldy #64
+db1     lda dbt,x
+db2     bvc db2
+        clv
+        sta DATA2
+        inx
+        cpx #24
+        bne db1
+        ldx #19
+        dey
+        bne db1
+        rts
+dbt     .byt $55, $55, $55, $55, $55, $55, $55, $55, $55, $ff, $ff, $ff, $ff, $ff
+        .byt $55, $d4, $a5, $29, $4a, $52, $94, $a5, $29, $4a
         .dsb $0200-*, 0
 #endif
 

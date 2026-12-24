@@ -1,14 +1,13 @@
 ; w3drv - format a track (included in w3drv.a65 - resident, in page 4)
-; Format a track - BUF+1 gap g, BUF+2/3 rest, BUF+4.. headers (10 per sector)
+; Format a track - BUF+1 gap g, BUF+2/3 rest, BUF+4.. headers (10 per sector) - with empty data blocks
 ; Cycle exact - at most ~20 cycles of code between two bytes, counters in advance
 format  lda #1
         sta fmode
-        clc                     ; 337 + g -> fgl / fgy (hi + 1)
-        lda #<337
-        adc PAR+1
+        lda PAR+1               ; gap after the data block g - 2 -> fgl, fgy = 1 (g >= 3,
+        sec                     ; the header gap is 9 instead of 7 - see dblk)
+        sbc #2
         sta fgl
-        lda #2                  ; >337 + 1
-        adc #0
+        lda #1
         sta fgy
         ldx PAR+3               ; rest -> ftl / fty (hi + 1), lo is >= 10
         inx
@@ -50,7 +49,8 @@ fo4     bvc fo4
         dey
         bne fo3
         stx fhx
-        lda #$55                ; 337 + g gap bytes
+        jsr dblk                ; 9 gap, 5 sync, empty data block (page 1)
+        lda #$55                ; g - 2 gap bytes
         ldx fgl
         ldy fgy
 fo6     bvc fo6

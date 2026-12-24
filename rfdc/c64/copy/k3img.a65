@@ -152,7 +152,7 @@ au2     jsr prt0
         jsr prt0
         .byt 13, 13, "INSERT THE TARGET DISK", 13
 #ifdef IVFY
-        .byt "RETURN = WRITE (FORMAT, VERIFY)", 13
+        .byt "F = FULL, S = SMART (USED TRACKS)", 13
 #else
         .byt "F = WRITE (FAST, NO VERIFY)", 13
         .byt "V = WRITE AND VERIFY", 13
@@ -168,12 +168,10 @@ au3     jsr GETIN
         cmp #"A"
         beq au9
 #ifdef IVFY
+        jsr fsk                 ; F / S -> bflag
+        bcs au3
         ldx #1
-        cmp #13
-        bne au3
-au4     stx vflag
-        lda #0
-        sta bflag
+        stx vflag
         stx eflag               ; always format and check
 #else
         ldx #0
@@ -484,3 +482,64 @@ lyth      .dsb 41, 0
 lyvl      .dsb 41, 0
 lyvm      .dsb 41, 0
 lyvh      .dsb 41, 0
+
+; --- F / S (A = key) -> bflag (0 full, 1 smart), C clear; other keys C set
+fsk     ldx #0
+        cmp #"F"
+        beq fk1
+        cmp #"F"+$20
+        beq fk1
+        inx
+        cmp #"S"
+        beq fk1
+        cmp #"S"+$20
+        bne fk9
+fk1     stx bflag
+        txa
+        bne fk2
+        ldx #40                 ; full - every track (a smart copy before may have
+fk0     lda #1                  ; cleared some)
+        sta used,x
+        sta rdu,x
+        dex
+        bne fk0
+fk2     clc
+        rts
+fk9     sec
+        rts
+; --- start screen - F / S start reading, other keys wait (copy.a65 pq2)
+pqfs    jsr fsk
+        bcc pqf1
+        jmp pq9
+pqf1    jmp pq5
+; --- image (key I) - F / S, RUN/STOP back to the selection
+pqim    jsr prt0
+        .byt 13, "F = FULL, S = SMART (USED TRACKS)", 13, "RUN/STOP = BACK", 13, 0
+        lda #0
+        sta $c6
+pim1    jsr GETIN
+        beq pim1
+        and #$7f
+        cmp #$03
+        bne pim2
+        jmp pk9
+pim2    jsr fsk
+        bcs pim1
+        jmp pskip
+; --- smart image - used[] (tracks in the image, info block) AND tracks used in its BAM
+smimg   lda bflag
+        beq smi9
+        ldx #40
+smi1    lda used,x
+        sta ucp,x
+        dex
+        bpl smi1
+        jsr bamdec              ; BAM from track 18 of the capture -> used[] (implausible -
+        ldx #40                 ; every track, bflag 0)
+smi2    lda used,x
+        and ucp,x
+        sta used,x
+        dex
+        bpl smi2
+smi9    rts
+ucp     .dsb 41, 0
