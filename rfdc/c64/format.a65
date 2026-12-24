@@ -442,9 +442,9 @@ kz2s    cmp #"S"
         beq kz3
         jsr ksave               ; then the capture again in the REU (R-A), message again
         jmp kz1
-kz3     lda JIFFY               ; wait 3 s - lever closed, the write protect
+kz3     lda JIFFY               ; wait 2 s - lever closed, the write protect
         clc                     ; light barrier settles
-        adc #180
+        adc #120
 kz4     cmp JIFFY
         bne kz4
         jmp st6
