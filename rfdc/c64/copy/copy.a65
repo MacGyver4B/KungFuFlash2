@@ -200,10 +200,10 @@ pqi     lda #1
         jsr KLOAD               ; with KFF2 - image from SD (or the REU contents)
         bcc pqi1
         jmp pk9                 ; not loaded - back to the selection
-pqi1    jmp pskip
+pqi1    jmp pqim                ; F / S, then write (k3img)
 pq2
 #ifdef IVFY
-        jmp pq5                 ; any other key - start
+        jmp pqfs                ; F / S start (k3img), other keys wait
 #endif
         cmp #$56
         bne pq3
@@ -315,6 +315,7 @@ pk9     lda #0
         jmp pq9
 pk1     lda imgflag             ; write the image - ID from the info block
         beq pk2
+        jsr smimg               ; smart - only tracks used in the BAM of the image (k3img)
         lda gid1
         ldx gid2
         jsr KSETID
@@ -992,7 +993,7 @@ msgx    .byt 13, "PRESS A KEY TO EXIT", 13, 0
 fdv     .byt 8
 wabort  .byt 0
 #ifdef IVFY
-msgq    .byt 13, "INSERT THE SOURCE DISK", 13, "I = WRITE AN IMAGE (SD OR REU)", 13, "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
+msgq    .byt 13, "INSERT THE SOURCE DISK", 13, "F = FULL COPY, S = SMART (USED TRACKS)", 13, "I = WRITE AN IMAGE (SD OR REU)", 13, "RUN/STOP = EXIT", 13, 0
 #else
 msgq    .byt 13, "INSERT THE SOURCE DISK", 13, "V = VERIFY, B = USED TRACKS ONLY", 13, "F = FORMAT (WITH THE SOURCE ID)", 13, "I = WRITE AN IMAGE (SD OR REU)", 13, "RUN/STOP = EXIT, OTHER KEY = START", 13, 0
 #endif
