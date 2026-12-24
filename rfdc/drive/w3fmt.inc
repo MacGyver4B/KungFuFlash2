@@ -26,8 +26,8 @@ format  lda #1
         ora #$c0
         sta PCR2
         clv
-        lda #$55                ; lead-in 36 bytes - the end of the track runs 4 bytes into it,
-        ldx #36                 ; 32 remain before the header sync of sector 0
+        lda #$55                ; lead-in 64 bytes - the end of the track runs 4 bytes into it,
+        ldx #64                 ; 60 remain before the header sync of sector 0
 fo0     bvc fo0
         clv
         sta DATA2
