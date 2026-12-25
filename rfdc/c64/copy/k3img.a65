@@ -317,7 +317,11 @@ tr      .byt 0
 ; =====================================================================================
 ; REU layout - chosen at start by the size of the REU
 ; 1 MB and more (also KFF2) - capture $60000 + track*$2000, verify $B0000 + track*$2000,
-; info block $5FF00 (fits g64conv in the KFF2)
+; info block $5FF00 (fits g64conv in the KFF2). The verify capture is used only by the
+; read-back verify of builds without IVFY (tracks 1-35, up to $FFFFF) - tracks 36-40 would
+; lie past 1 MB
+; Every REU access sets its address and length itself and stays inside a 64 KB bank - the REC
+; leaves the length at 1 after a DMA and wraps at 512 KB (REUs over 512 KB)
 ; 512K (1750)              - capture packed from $00000 (track by track, length nlo/npages,
 ; 40 tracks up to $3ECFF), verify from $3ED00 (up to $76AC4),
 ; info block $7FF00
