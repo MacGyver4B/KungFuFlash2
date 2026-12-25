@@ -1463,26 +1463,34 @@ sln     inc side
         lda #15
         jmp CLOSE               ; blocks until the drive is back in the DOS
 
-; ---- REU 0 - 819200 bytes from zb (C64 address fixed), 12 x 64 KB + 32 KB
-reuclr  lda #0
-        sta REU+4
-        sta REU+5
-        sta REU+6
-        sta REU+7
-        sta REU+8
-        lda #<zb
+; ---- REU 0 - 819200 bytes from zb (C64 address fixed), 12 x 64 KB + 32 KB. Every DMA sets
+; its bank, address and length itself - after a DMA the REC leaves the length at 1, and its
+; address wraps at 512 KB to the start of the same 512 KB (REUs over 512 KB, VICE)
+reuclr  lda #<zb
         sta REU+2
         lda #>zb
         sta REU+3
         lda #$80                ; C64 address fixed
         sta REU+$0a
-        ldx #12
-rc1     lda #$90                ; C64 -> REU (the REU address runs on)
+        ldx #0                  ; bank 0..11 - 64 KB each (length 0 = 65536)
+rc1     lda #0
+        sta REU+4
+        sta REU+5
+        sta REU+7
+        sta REU+8
+        stx REU+6
+        lda #$90                ; C64 -> REU
         sta REU+1
-        dex
+        inx
+        cpx #12
         bne rc1
+        lda #0                  ; bank 12 - 32 KB
+        sta REU+4
+        sta REU+5
+        sta REU+7
         lda #>32768
         sta REU+8
+        stx REU+6
         lda #$90
         sta REU+1
         lda #0
